@@ -17,15 +17,20 @@ AGY_PLUGIN_LINK="${AGY_PLUGINS_DIR}/gemini-notebook"
 
 RUN_LOGIN=0
 CHECK_ONLY=0
-for arg in "$@"; do
-    case "${arg}" in
-        --login) RUN_LOGIN=1 ;;
-        --check|--non-interactive) CHECK_ONLY=1 ;;
+OFFICIAL_API=0
+GCP_PROJ_ARG=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --login) RUN_LOGIN=1; shift ;;
+        --official-api) OFFICIAL_API=1; RUN_LOGIN=1; shift ;;
+        --project) GCP_PROJ_ARG="${2:-}"; shift 2 ;;
+        --check|--non-interactive) CHECK_ONLY=1; shift ;;
+        *) shift ;;
     esac
 done
 
 echo "======================================================================"
-echo " 📓 Gemini Notebook by Chryzalide — Setup Workflow (v1.0.7)"
+echo " 📓 Gemini Notebook by Chryzalide — Setup Workflow (v1.1.0)"
 echo "======================================================================"
 echo ""
 
@@ -109,36 +114,54 @@ print("1" if st.get("setup_ready") else "0")
 if [[ "${SETUP_READY}" == "1" && "${RUN_LOGIN}" -eq 0 ]]; then
     echo "  ✓ Authentication already configured and ready!"
 else
-    echo "  ⚠️  Compliance & Terms of Service Notice:"
-    echo "     • Engine 1 (Official Google Cloud API): Uses 'gcloud auth login' + 'GCP_PROJECT_NUMBER'"
-    echo "       against discoveryengine.googleapis.com/v1alpha (100% Google-compliant)."
-    echo "     • Engine 2 (Unofficial Grey Area): Imports your existing browser session (--browser-cookies)"
-    echo "       without Playwright automation on accounts.google.com, and queries undocumented"
-    echo "       notebooklm.google.com web RPCs. Not affiliated with Google—use at your own discretion."
+    echo "  ⚠️  Compliance & Terms of Service Notice (Tri-Engine Official-First):"
+    echo "     • Engine 1a (Official Consumer API v1): Uses 'gcloud auth application-default login'"
+    echo "       + 'GCP_PROJECT_ID' against notebook.googleapis.com/v1 (personal Google Accounts)."
+    echo "     • Engine 1b (Official Enterprise v1alpha): Uses 'gcloud auth login' + 'GCP_PROJECT_NUMBER'"
+    echo "       against discoveryengine.googleapis.com/v1alpha (Google Workspace / Enterprise)."
+    echo "     • Engine 2 (Complementary RPC Bridge): Imports your local browser session (--browser-cookies)"
+    echo "       only for features missing from the official APIs (Q&A, Deep Research, Studio)."
+    echo "       Set NOTEBOOK_STRICT_OFFICIAL_ONLY=1 to disable Engine 2 fallback completely."
     echo ""
-    if [[ "${RUN_LOGIN}" -eq 1 ]]; then
+    if [[ "${OFFICIAL_API}" -eq 1 ]]; then
+        echo "  → Authenticating Official Gemini Notebook API v1 (ADC)..."
+        if [[ -n "${GCP_PROJ_ARG}" ]]; then
+            "${VENV_CLI}" login --official-api --project "${GCP_PROJ_ARG}"
+        else
+            "${VENV_CLI}" login --official-api
+        fi
+    elif [[ "${RUN_LOGIN}" -eq 1 ]]; then
         echo "  → Importing active notebooklm.google.com session from your installed browser..."
         "${VENV_CLI}" login --browser-cookies auto
     elif [[ "${CHECK_ONLY}" -eq 0 && -t 0 ]]; then
         echo "  ! No active Gemini Notebook session found yet."
         echo "    Choose an authentication method:"
-        echo "      [1] Connect Existing Browser Session (Engine 2 — --browser-cookies auto, 1s import)"
-        echo "      [2] Official Google Cloud Enterprise OAuth (Engine 1 — gcloud auth login + GCP_PROJECT_NUMBER)"
-        echo "      [3] Skip for now (connect later from the Sidecar UI or CLI)"
-        read -r -p "    Select [1/2/3] (default: 1): " AUTH_CHOICE
+        echo "      [1] Official Consumer API v1 (Recommended — 100% Official ADC, Personal Google Account)"
+        echo "      [2] Connect Browser Session (Engine 2 — enables Q&A, Deep Research & Studio)"
+        echo "      [3] Official Google Cloud Enterprise OAuth (Engine 1b — Workspace + GCP_PROJECT_NUMBER)"
+        echo "      [4] Skip for now (connect later from the Sidecar UI or CLI)"
+        read -r -p "    Select [1/2/3/4] (default: 1): " AUTH_CHOICE
         AUTH_CHOICE="${AUTH_CHOICE:-1}"
         if [[ "${AUTH_CHOICE}" == "1" ]]; then
-            "${VENV_CLI}" login --browser-cookies auto
+            read -r -p "    Google Cloud Project ID (optional, enables notebook.googleapis.com): " INPUT_PROJ
+            if [[ -n "${INPUT_PROJ}" ]]; then
+                "${VENV_CLI}" login --official-api --project "${INPUT_PROJ}"
+            else
+                "${VENV_CLI}" login --official-api
+            fi
         elif [[ "${AUTH_CHOICE}" == "2" ]]; then
+            "${VENV_CLI}" login --browser-cookies auto
+        elif [[ "${AUTH_CHOICE}" == "3" ]]; then
             "${VENV_CLI}" login --gcloud
         else
-            echo "    Skipped authentication (run './scripts/setup.sh --login' or '.venv/bin/agy-gemini-notebook login' anytime)."
+            echo "    Skipped authentication (run './scripts/setup.sh --official-api' or '.venv/bin/agy-gemini-notebook login' anytime)."
         fi
     else
         echo "  ! Authentication not yet completed."
-        echo "    To connect your active browser session in 1 second, run:"
+        echo "    For Official Consumer API v1, run:"
+        echo "      ${VENV_CLI} login --official-api --project <PROJECT_ID>"
+        echo "    Or to enable Q&A / Deep Research via browser session, run:"
         echo "      ${VENV_CLI} login"
-        echo "    Or click '🔗 Connect Session from Browser' inside the Sidecar panel."
     fi
 fi
 echo ""

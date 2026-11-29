@@ -175,8 +175,23 @@ def test_sidecar_http_lifecycle_and_endpoints(
         assert code == 200
         assert status_data["status"] == "ok"
         assert status_data["attached_notebook"] is None
+        assert "google_notebook_v1" in status_data
+        assert "routing_mode" in status_data
         assert "README.md" in status_data["workspace_docs"]
         assert "AGENTS.md" in status_data["workspace_docs"]
+
+        # Verify v1 source state normalization
+        norm_v1 = server_mod.normalize_source_item(
+            {
+                "name": "notebooks/nb-1/sources/src-v1",
+                "displayName": "Design.pdf",
+                "state": "PROCESSING",
+                "mimeType": "application/pdf",
+            }
+        )
+        assert norm_v1["sourceId"] == "src-v1"
+        assert norm_v1["kind"] == "pdf"
+        assert norm_v1["status"] == "processing"
 
         # 3. GET /api/notebooks
         code, list_data = _http_json(f"{base_url}/api/notebooks")
@@ -279,17 +294,25 @@ def test_sidecar_ui_uses_namespaced_theme_tokens_and_venv_python() -> None:
     assert "--nb-heading:" in ui_html
     assert "var(--muted)" not in ui_html
     assert "prefers-color-scheme: light" not in ui_html
-    assert f"Dual-Engine v{__version__}" in ui_html
+    assert f"Tri-Engine v{__version__}" in ui_html
+    assert 'id="v1-engine-badge"' in ui_html
+    assert 'id="login-official-v1-btn"' in ui_html
+    assert 'id="official-project-input"' in ui_html
     assert 'id="cookie-browser-select"' in ui_html
     assert 'id="login-rpc-btn"' in ui_html
     assert 'id="open-browser-btn"' in ui_html
     assert 'id="login-gcloud-btn"' in ui_html
     assert "compliance-alert" in ui_html
-    assert "Compliance &amp; Grey-Area Notice" in ui_html
+    assert "Compliance &amp; Tri-Engine Official-First Notice" in ui_html
     assert '<main id="main-content">' in ui_html
     assert "!e.isComposing" in ui_html
 
-    for asset_name in ("demo.gif", "sidecar-preview.png", "cli-research-preview.png"):
+    for asset_name in (
+        "demo.gif",
+        "sidecar-preview.png",
+        "cli-research-preview.png",
+        "official-api-vs-plugin.png",
+    ):
         asset_path = REPO_ROOT / "assets" / asset_name
         assert asset_path.is_file() and asset_path.stat().st_size > 1024
 

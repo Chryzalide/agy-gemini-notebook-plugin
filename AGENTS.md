@@ -15,11 +15,23 @@ This open-source plugin brings **first-class Gemini Notebook integration** to An
 
 ---
 
-## 2. Dual-Engine Architecture (Key Research Findings)
+## 2. Tri-Engine *Official-First* Architecture (Key Research Findings)
 
-Our technical investigation revealed two complementary APIs that this plugin unifies under a **Dual-Engine** design:
+Our technical investigation combines three complementary APIs under an **Official-First Tri-Engine** design:
 
-### Engine 1: Official Google Cloud REST API (`v1alpha` Discovery Engine — NotebookLM Enterprise)
+### Engine 1a: Official Consumer Gemini Notebook API (`notebook.googleapis.com/v1` — Public Preview)
+- **Documentation References:**
+  - Overview & Guides: `https://developers.google.com/notebook/docs`
+  - REST Reference: `https://developers.google.com/notebook/docs/reference/rest/v1/notebooks`
+  - MCP Server: `https://notebook.googleapis.com/mcp`
+- **Authentication:** OAuth 2.0 Application Default Credentials (`gcloud auth application-default login --scopes="https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/notebook"`) + `x-goog-user-project: <GCP_PROJECT_ID>`, cached for 50 minutes with automatic single refresh-and-retry on `HTTP 401`.
+- **Capabilities Exposed (`google_notebook_v1.py`):**
+  - `notebooks.list`, `notebooks.get`, `notebooks.create`, `notebooks.patch` (rename)
+  - `notebooks.sources.list`, `notebooks.sources.get`, `notebooks.sources.create` (`text_content`, `web_content`, YouTube)
+  - `UploadSource` (`POST https://notebook.googleapis.com/upload/v1/notebooks/{id}/sources:upload?uploadType=media`) via 8 MiB chunked streaming Google Resumable Upload up to 200 MiB.
+- **Limitations:** Personal Google Accounts only during Public Preview (`403 WORKSPACE_ACCOUNT_NOT_SUPPORTED` for Workspace); no Grounded Q&A, no Deep Research, no full-text retrieval, no Studio artifacts, no `delete`/`share`/Drive yet.
+
+### Engine 1b: Official Google Cloud REST API (`v1alpha` Discovery Engine — NotebookLM Enterprise)
 - **Documentation References:**
   - Manage Notebooks: `https://docs.cloud.google.com/gemini/enterprise/notebooklm-enterprise/docs/api-notebooks`
   - Manage Sources: `https://docs.cloud.google.com/gemini/enterprise/notebooklm-enterprise/docs/api-notebooks-sources`
@@ -81,8 +93,10 @@ agy-gemini-notebook-plugin/
         ├── mcp_server.py            # FastMCP server exposing all notebook tools
         └── engines/
             ├── __init__.py
+            ├── google_notebook_v1.py   # Official Consumer Gemini Notebook API v1 client
             ├── gcp_enterprise_rest.py  # Official Google Cloud v1alpha REST client
-            └── rpc_bridge.py           # Grounded Q&A & Consumer RPC bridge (notebooklm-py)
+            ├── router.py               # Capability-based Tri-Engine Official-First router
+            └── rpc_bridge.py           # Complementary Q&A, Research & Studio RPC bridge (notebooklm-py)
 ```
 
 ---
@@ -107,7 +121,7 @@ Author: **Souryan Augé** (`https://souryan-auge.fr/`)
 - **`staging`**: Pre-production branch dedicated to real-world integration and E2E testing (`origin/staging`).
 - **`main`**: Stable production branch (`origin/main`).
 - **Mandatory Versioning & Changelog in `README.md`**:
-  - Current release baseline: **`v1.0.7`** (`1.0.7` in `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`).
+  - Current release baseline: **`v1.1.0`** (`1.1.0` in `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`).
   - **Every change made to this repository MUST be versioned, documented, explained (why & how), and recorded in the `## 📦 Versioning & Changelog` section of `README.md`.**
 - **100% English Codebase & Docs**: Even when conversing with the user in French, all files in the repository (code, comments, docstrings, UI, `README.md`, `SKILL.md`, commit messages) MUST be written **100% in English**.
 - **Zero Local Path Leaks**: Never commit local machine filesystem paths, usernames, mount points, or private environment details to any tracked file in this public repository.

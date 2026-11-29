@@ -23,6 +23,7 @@ from agy_gemini_notebook.mcp_server import (
     notebook_login,
     notebook_notes,
     notebook_query,
+    notebook_rename,
     notebook_research,
     notebook_research_status,
     notebook_search_sources,
@@ -60,6 +61,9 @@ async def _run_setup(args: argparse.Namespace) -> dict[str, Any]:
             browser_cookies=getattr(args, "browser_cookies", "auto"),
             account=getattr(args, "account", None),
             gcloud=getattr(args, "gcloud", False),
+            official_api=getattr(args, "official_api", False),
+            project_id=getattr(args, "project", None),
+            no_launch_browser=getattr(args, "no_launch_browser", False),
             browser=getattr(args, "browser", "auto"),
             timeout=getattr(args, "timeout", 300),
         )
@@ -76,7 +80,7 @@ async def _run_setup(args: argparse.Namespace) -> dict[str, Any]:
         "next_steps": [
             "1. Reload or restart Antigravity 2 once if this is a fresh plugin installation.",
             "2. Open 'Overview -> Plugins -> Gemini Notebook by Chryzalide' or click the Sidecar pill link.",
-            "3. Connect your session via 'agy-gemini-notebook login' (or the Sidecar 'Connect Session from Browser' button) if setup_ready is false.",
+            "3. Prefer Official Consumer API v1 via 'agy-gemini-notebook login --official-api --project <PROJECT_ID>' (or connect Engine 2 for Q&A/Deep Research via 'agy-gemini-notebook login').",
         ],
     }
 
@@ -92,6 +96,9 @@ async def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
             browser_cookies=args.browser_cookies,
             account=args.account,
             gcloud=args.gcloud,
+            official_api=args.official_api,
+            project_id=args.project,
+            no_launch_browser=args.no_launch_browser,
             open_system_browser=args.open_browser,
             browser=args.browser,
             timeout=args.timeout,
@@ -115,6 +122,15 @@ async def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
             notebook_id=args.notebook_id,
             title=args.title,
             alias=args.alias,
+            engine=args.engine,
+            gcp_project_id=args.project_id,
+            strict_official_only=True if args.strict_official else None,
+            workspace_dir=args.workspace,
+        )
+    if cmd == "rename":
+        return await notebook_rename(
+            new_title=args.new_title,
+            notebook_id=args.notebook_id,
             engine=args.engine,
             workspace_dir=args.workspace,
         )
@@ -253,8 +269,8 @@ def build_parser() -> argparse.ArgumentParser:
         "-e",
         "--engine",
         default="auto",
-        choices=["auto", "gcp_rest", "rpc_bridge"],
-        help="Backend engine preference (default: auto).",
+        choices=["auto", "official", "google_notebook_v1", "gcp_rest", "gcp_enterprise_rest", "rpc_bridge"],
+        help="Backend engine preference (default: auto — Official-First).",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -266,7 +282,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument(
         "--login",
         action="store_true",
-        help="Also connect your Gemini Notebook session from your installed browser (or gcloud).",
+        help="Also connect your Gemini Notebook session (official ADC or browser cookies).",
+    )
+    p_setup.add_argument(
+        "--official-api",
+        action="store_true",
+        help="Authenticate Official Gemini Notebook API v1 via gcloud ADC when --login is set.",
+    )
+    p_setup.add_argument(
+        "--project",
+        default=None,
+        help="Google Cloud Project ID to enable `notebook.googleapis.com` and bill ADC quota.",
+    )
+    p_setup.add_argument(
+        "--no-launch-browser",
+        action="store_true",
+        help="Pass `--no-launch-browser` to `gcloud auth application-default login`.",
     )
     p_setup.add_argument(
         "--browser-cookies",
@@ -281,7 +312,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument(
         "--gcloud",
         action="store_true",
-        help="Authenticate Engine 1 via official `gcloud auth login` when --login is set.",
+        help="Authenticate Engine 1b via official `gcloud auth login` when --login is set.",
     )
     p_setup.add_argument(
         "--browser",
@@ -301,7 +332,22 @@ def build_parser() -> argparse.ArgumentParser:
     # login
     p_login = sub.add_parser(
         "login",
-        help="Connect your Gemini Notebook session from an installed browser (--browser-cookies) or official gcloud OAuth.",
+        help="Connect Official Gemini Notebook API v1 (--official-api), GCP Enterprise (--gcloud), or Engine 2 (--browser-cookies).",
+    )
+    p_login.add_argument(
+        "--official-api",
+        action="store_true",
+        help="Authenticate Engine 1a (`notebook.googleapis.com/v1`) via official `gcloud auth application-default login`.",
+    )
+    p_login.add_argument(
+        "--project",
+        default=None,
+        help="Google Cloud Project ID for `--official-api` (enables `notebook.googleapis.com`).",
+    )
+    p_login.add_argument(
+        "--no-launch-browser",
+        action="store_true",
+        help="Pass `--no-launch-browser` to `gcloud auth application-default login`.",
     )
     p_login.add_argument(
         "--browser-cookies",
@@ -316,7 +362,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_login.add_argument(
         "--gcloud",
         action="store_true",
-        help="Authenticate Engine 1 (Google Cloud Enterprise REST) via official `gcloud auth login`.",
+        help="Authenticate Engine 1b (Google Cloud Enterprise REST) via official `gcloud auth login`.",
     )
     p_login.add_argument(
         "--open-browser",
@@ -354,6 +400,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_attach.add_argument("notebook_id", help="Notebook ID to attach.")
     p_attach.add_argument("-t", "--title", default=None, help="Display title.")
     p_attach.add_argument("-a", "--alias", default=None, help="Optional workspace alias.")
+    p_attach.add_argument("--project-id", default=None, help="Optional GCP Project ID for Official API v1.")
+    p_attach.add_argument(
+        "--strict-official",
+        action="store_true",
+        help="Lock workspace to official Google APIs only (disable Engine 2 RPC fallback).",
+    )
+
+    # rename
+    p_rename = sub.add_parser("rename", help="Rename a Gemini Notebook (Official v1 PATCH or RPC).")
+    p_rename.add_argument("new_title", help="New display title for the notebook.")
+    p_rename.add_argument("-n", "--notebook-id", default=None, help="Notebook ID or alias.")
 
     # invoke
     p_invoke = sub.add_parser(

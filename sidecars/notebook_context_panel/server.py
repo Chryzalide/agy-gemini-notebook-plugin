@@ -34,15 +34,20 @@ from agy_gemini_notebook.config import (
     load_workspace_binding,
     resolve_workspace_dir,
     save_workspace_binding,
+    validate_gcp_project_id,
     validate_workspace_file_path,
+)
+from agy_gemini_notebook.engines.google_notebook_v1 import _derive_kind_from_mime
+from agy_gemini_notebook.engines.router import (
+    OperationCapability,
+    describe_routing_mode,
+    resolve_engine_for_capability,
 )
 from agy_gemini_notebook.engines.rpc_bridge import (
     COMPLIANCE_NOTICE,
-    NotebookRpcBridge,
 )
 from agy_gemini_notebook.mcp_server import (
     _extract_notebook_id,
-    _select_engine,
     notebook_attach,
     notebook_create,
     notebook_get,
@@ -120,11 +125,24 @@ def normalize_source_item(raw: dict[str, Any]) -> dict[str, Any]:
     if word_count is None:
         word_count = metadata.get("wordCount")
 
-    status = str(raw.get("status") or "ready").lower()
+    raw_status = raw.get("status")
+    if not raw_status and raw.get("state"):
+        state_val = str(raw["state"]).upper()
+        raw_status = {
+            "ACTIVE": "ready",
+            "PROCESSING": "processing",
+            "FAILED": "failed",
+            "DELETING": "deleting",
+        }.get(state_val, state_val.lower())
+
+    status = str(raw_status or "ready").lower()
     if status.startswith("source_status_"):
         status = status.replace("source_status_", "")
 
-    kind = str(raw.get("kind") or raw.get("sourceType") or "document").lower()
+    raw_kind = raw.get("kind") or raw.get("sourceType")
+    if not raw_kind and (raw.get("mimeType") or raw.get("mime_type")):
+        raw_kind = _derive_kind_from_mime(str(raw.get("mimeType") or raw.get("mime_type")))
+    kind = str(raw_kind or "document").lower()
     return {
         **raw,
         "sourceId": source_id,
@@ -141,13 +159,18 @@ async def api_get_status(
 ) -> dict[str, Any]:
     """Handle `GET /api/status`."""
     info = describe_environment(workspace_dir)
-    bridge = NotebookRpcBridge()
-    selected_engine, _, _ = _select_engine(engine, workspace_dir)
+    selected_engine, bundle = resolve_engine_for_capability(
+        OperationCapability.LIST_NOTEBOOKS,
+        engine=engine,
+        workspace_dir=workspace_dir,
+    )
     info["selected_engine"] = selected_engine
+    info["routing_mode"] = describe_routing_mode(bundle)
+    info["strict_official_only"] = bundle.strict_official_only
     info["rpc_bridge"] = {
-        "notebooklm_py_installed": bridge.is_available(),
-        "has_saved_session": bridge.has_saved_session(),
-        "profile": bridge.profile or "default",
+        "notebooklm_py_installed": bundle.rpc.is_available(),
+        "has_saved_session": bundle.rpc.has_saved_session(),
+        "profile": bundle.rpc.profile or "default",
         "compliance_status": "unofficial_rpc_grey_area",
     }
     info["compliance_notice"] = COMPLIANCE_NOTICE
@@ -186,7 +209,11 @@ async def api_list_notebooks(
             "notebooks": notebooks,
         }
     except Exception as exc:  # noqa: BLE001
-        selected_engine, _, _ = _select_engine(engine, workspace_dir)
+        selected_engine, _ = resolve_engine_for_capability(
+            OperationCapability.LIST_NOTEBOOKS,
+            engine=engine,
+            workspace_dir=workspace_dir,
+        )
         return {
             "status": "error",
             "engine": selected_engine,
@@ -310,7 +337,9 @@ async def api_attach_notebook(
     )
     alias = payload.get("alias")
     engine = str(payload.get("engine") or "auto")
+    gcp_project_id = validate_gcp_project_id(payload.get("gcp_project_id"))
     gcp_project_number = payload.get("gcp_project_number")
+    strict_official_only = payload.get("strict_official_only")
 
     return await notebook_attach(
         notebook_id=notebook_id,
@@ -318,7 +347,9 @@ async def api_attach_notebook(
         active_source_ids=active_source_ids,
         alias=alias,
         engine=engine,
+        gcp_project_id=gcp_project_id,
         gcp_project_number=gcp_project_number,
+        strict_official_only=bool(strict_official_only) if strict_official_only is not None else None,
         workspace_dir=ws,
     )
 
@@ -458,13 +489,18 @@ async def api_create_notebook(
 
 
 async def api_login_notebook(payload: dict[str, Any]) -> dict[str, Any]:
-    """Handle `POST /api/login` to connect session from installed browser (`--browser-cookies`) or `gcloud`."""
+    """Handle `POST /api/login` to connect Official API v1 (ADC), `gcloud`, or browser session."""
     raw_cookies = payload.get("browser_cookies")
     browser_cookies = str(raw_cookies).strip() if raw_cookies is not None else "auto"
+    raw_proj = payload.get("project_id")
+    project_id = validate_gcp_project_id(str(raw_proj)) if raw_proj is not None else None
     return await notebook_login(
         browser_cookies=browser_cookies,
         account=payload.get("account"),
         gcloud=bool(payload.get("gcloud", False)),
+        official_api=bool(payload.get("official_api", False)),
+        project_id=project_id,
+        no_launch_browser=bool(payload.get("no_launch_browser", False)),
         open_system_browser=bool(payload.get("open_system_browser", False)),
         browser=str(payload.get("browser") or browser_cookies or "auto"),
         timeout=int(payload.get("timeout") or 300),

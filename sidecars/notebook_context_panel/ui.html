@@ -525,7 +525,7 @@
   <header class="header">
     <div class="header-title">
       <h1>📓 Gemini Notebook by Chryzalide</h1>
-      <span id="active-engine-badge" class="badge">Dual-Engine v1.0.7</span>
+      <span id="active-engine-badge" class="badge">Tri-Engine v1.1.0</span>
     </div>
     <div class="header-actions">
       <button id="refresh-btn" class="icon-btn" type="button" title="Refresh status and notebooks">
@@ -542,8 +542,9 @@
       <div>
         <label for="engine-select" class="engine-sub" style="margin-inline-end: 4px;">Route:</label>
         <select id="engine-select" name="engine" class="select-input" style="width: auto; padding: 3px 8px;">
-          <option value="auto">Auto Route</option>
-          <option value="gcp_rest">GCP REST v1alpha</option>
+          <option value="auto">Auto (Official-First)</option>
+          <option value="google_notebook_v1">Official API v1 (Personal)</option>
+          <option value="gcp_rest">Official Enterprise v1alpha</option>
           <option value="rpc_bridge">RPC Bridge</option>
         </select>
       </div>
@@ -551,23 +552,51 @@
     <div class="engine-grid">
       <div class="engine-row">
         <div class="engine-meta">
-          <span class="engine-name">Engine 1 • GCP REST v1alpha (Official API)</span>
+          <span class="engine-name">Engine 1a • Google Notebook API v1 (Official Consumer)</span>
+          <span id="v1-engine-sub" class="engine-sub">Checking GCP Project ID &amp; ADC token…</span>
+        </div>
+        <span id="v1-engine-badge" class="badge">Checking…</span>
+      </div>
+      <div class="engine-row">
+        <div class="engine-meta">
+          <span class="engine-name">Engine 1b • GCP Enterprise v1alpha (Official Workspace)</span>
           <span id="gcp-engine-sub" class="engine-sub">Checking Google Cloud project &amp; token…</span>
         </div>
         <span id="gcp-engine-badge" class="badge">Checking…</span>
       </div>
       <div class="engine-row">
         <div class="engine-meta">
-          <span class="engine-name">Engine 2 • RPC Bridge (Community Session)</span>
+          <span class="engine-name">Engine 2 • RPC Bridge (Q&amp;A, Deep Research &amp; Studio)</span>
           <span id="rpc-engine-sub" class="engine-sub">Checking notebooklm-py session…</span>
         </div>
         <span id="rpc-engine-badge" class="badge">Checking…</span>
       </div>
     </div>
 
+    <div id="official-v1-controls" class="auth-controls">
+      <label for="official-project-input" class="engine-sub" style="display: block;">
+        Official Gemini Notebook API v1 (<code>notebook.googleapis.com/v1</code> — personal Google Account):
+      </label>
+      <div class="field-row" style="margin-top: 0;">
+        <input
+          id="official-project-input"
+          name="gcp_project_id"
+          class="text-input"
+          type="text"
+          placeholder="Optional GCP Project ID (e.g. my-notebook-proj)…"
+          autocorrect="off"
+          autocapitalize="off"
+          spellcheck="false"
+        />
+        <button id="login-official-v1-btn" class="btn inline primary" type="button" title="Authenticate Official API v1 via gcloud ADC">
+          ✨ Connect Official v1
+        </button>
+      </div>
+    </div>
+
     <div id="rpc-auth-controls" class="auth-controls">
       <label for="cookie-browser-select" class="engine-sub" style="display: block;">
-        Import existing <code>notebooklm.google.com</code> session from your installed browser (no Playwright sign-in):
+        Optional Engine 2 (Q&amp;A, Deep Research, Studio) — import <code>notebooklm.google.com</code> session:
       </label>
       <div class="field-row" style="margin-top: 0;">
         <select id="cookie-browser-select" name="browser_cookies" class="select-input">
@@ -589,16 +618,17 @@
         <button id="open-browser-btn" class="btn" type="button" title="Open notebooklm.google.com in your genuine OS browser">
           🌐 Open notebooklm.google.com
         </button>
-        <button id="login-gcloud-btn" class="btn" type="button" title="Run official gcloud auth login for Engine 1">
-          ☁️ Google Cloud Login (gcloud)
+        <button id="login-gcloud-btn" class="btn" type="button" title="Run official gcloud auth login for Engine 1b">
+          ☁️ Enterprise Login (gcloud)
         </button>
       </div>
     </div>
 
     <div class="compliance-alert" role="note">
-      <strong>⚠️ Compliance &amp; Grey-Area Notice:</strong><br />
-      • <strong>Engine 1 (100% Official):</strong> Uses <code>gcloud auth login</code> OAuth 2.0 &amp; Google Cloud Discovery Engine <code>v1alpha</code>.<br />
-      • <strong>Engine 2 (Grey Area):</strong> Imports your local browser cookies (<code>--browser-cookies</code>, zero Playwright automation on <code>accounts.google.com</code>) to call undocumented <code>notebooklm.google.com</code> web RPCs. Not affiliated with Google—use at your own discretion.
+      <strong>⚠️ Compliance &amp; Tri-Engine Official-First Notice:</strong><br />
+      • <strong>Engine 1a (Official Consumer v1):</strong> Uses <code>gcloud</code> ADC OAuth 2.0 against <code>notebook.googleapis.com/v1</code> (personal Google Accounts).<br />
+      • <strong>Engine 1b (Official Enterprise):</strong> Uses <code>gcloud auth login</code> against Discovery Engine <code>v1alpha</code> (Workspace).<br />
+      • <strong>Engine 2 (Complementary RPC):</strong> Used only for missing official features (Q&amp;A, Deep Research, Studio, consumer delete/share). Set <code>NOTEBOOK_STRICT_OFFICIAL_ONLY=1</code> to disable Engine 2 completely.
     </div>
   </div>
 
@@ -723,10 +753,14 @@
       activeEngineBadge: document.getElementById("active-engine-badge"),
       refreshBtn: document.getElementById("refresh-btn"),
       engineSelect: document.getElementById("engine-select"),
+      v1Sub: document.getElementById("v1-engine-sub"),
+      v1Badge: document.getElementById("v1-engine-badge"),
       gcpSub: document.getElementById("gcp-engine-sub"),
       gcpBadge: document.getElementById("gcp-engine-badge"),
       rpcSub: document.getElementById("rpc-engine-sub"),
       rpcBadge: document.getElementById("rpc-engine-badge"),
+      officialProjectInput: document.getElementById("official-project-input"),
+      loginOfficialV1Btn: document.getElementById("login-official-v1-btn"),
       cookieBrowserSelect: document.getElementById("cookie-browser-select"),
       loginRpcBtn: document.getElementById("login-rpc-btn"),
       openBrowserBtn: document.getElementById("open-browser-btn"),
@@ -791,12 +825,38 @@
     }
 
     function renderEngineStatus(statusData) {
+      const v1 = statusData.google_notebook_v1 || {};
       const gcp = statusData.gcp_enterprise_rest || {};
       const rpc = statusData.rpc_bridge || {};
       const selected = statusData.selected_engine || "rpc_bridge";
+      const routingMode = statusData.routing_mode || "";
 
-      els.activeEngineBadge.textContent =
-        selected === "gcp_enterprise_rest" ? "GCP REST v1alpha" : "RPC Bridge";
+      if (routingMode === "official_first_hybrid") {
+        els.activeEngineBadge.textContent = "Official-First Hybrid";
+      } else if (selected === "google_notebook_v1") {
+        els.activeEngineBadge.textContent = "Official API v1";
+      } else if (selected === "gcp_enterprise_rest") {
+        els.activeEngineBadge.textContent = "GCP Enterprise";
+      } else {
+        els.activeEngineBadge.textContent = "RPC Bridge";
+      }
+
+      if (v1.configured && v1.adc_authenticated) {
+        els.v1Badge.textContent = "Authenticated";
+        els.v1Badge.className = "badge ok";
+        els.v1Sub.textContent = `Project ${v1.project_id} • notebook.googleapis.com/v1`;
+      } else if (v1.configured) {
+        els.v1Badge.textContent = "ADC Needed";
+        els.v1Badge.className = "badge warn";
+        els.v1Sub.textContent = `Project ${v1.project_id} • click Connect Official v1`;
+      } else {
+        els.v1Badge.textContent = "Not Configured";
+        els.v1Badge.className = "badge";
+        els.v1Sub.textContent = "Set GCP_PROJECT_ID for Official API v1";
+      }
+      if (v1.project_id && els.officialProjectInput && !els.officialProjectInput.value) {
+        els.officialProjectInput.value = v1.project_id;
+      }
 
       if (gcp.configured && gcp.gcloud_authenticated) {
         els.gcpBadge.textContent = "Authenticated";
@@ -815,12 +875,12 @@
       if (rpc.notebooklm_py_installed && rpc.has_saved_session) {
         els.rpcBadge.textContent = "Authenticated";
         els.rpcBadge.className = "badge ok";
-        els.rpcSub.textContent = `Profile: ${rpc.profile || "default"} • Grounded Q&A ready`;
+        els.rpcSub.textContent = `Profile: ${rpc.profile || "default"} • Q&A & Deep Research ready`;
         els.loginRpcBtn.textContent = "↻ Refresh Session from Browser";
       } else if (rpc.notebooklm_py_installed) {
         els.rpcBadge.textContent = "Session Needed";
         els.rpcBadge.className = "badge warn";
-        els.rpcSub.textContent = "Click 'Connect Session from Browser' below (1s)";
+        els.rpcSub.textContent = "Optional for Q&A, Deep Research & Studio";
         els.loginRpcBtn.textContent = "🔗 Connect Session from Browser";
       } else {
         els.rpcBadge.textContent = "Unavailable";
@@ -854,7 +914,10 @@
       els.activeId.textContent = `ID: ${binding.notebook_id} • ${filterDesc}`;
       els.syncDocsBtn.disabled = false;
 
-      if (binding.engine && ["auto", "gcp_rest", "rpc_bridge"].includes(binding.engine)) {
+      if (
+        binding.engine &&
+        ["auto", "google_notebook_v1", "gcp_rest", "rpc_bridge"].includes(binding.engine)
+      ) {
         state.engine = binding.engine;
         els.engineSelect.value = binding.engine;
       }
@@ -1185,6 +1248,33 @@
       }
     }
 
+    async function handleOfficialV1Login() {
+      const projectId = (els.officialProjectInput && els.officialProjectInput.value.trim()) || null;
+      els.loginOfficialV1Btn.disabled = true;
+      els.loginOfficialV1Btn.textContent = "⏳ Connecting ADC…";
+      showToast("Complete official Google Cloud ADC sign-in in your system browser.", "ok");
+      try {
+        const res = await fetchJson("/api/login", {
+          method: "POST",
+          body: JSON.stringify({
+            official_api: true,
+            project_id: projectId,
+          }),
+        });
+        if (res.status === "authenticated" || res.authenticated) {
+          showToast("Authenticated with Official Gemini Notebook API v1 (ADC)!", "ok");
+          await refreshAll();
+        } else {
+          showToast(res.error || "Official API v1 ADC login did not complete.", "err");
+        }
+      } catch (err) {
+        showToast(`Official API v1 login failed: ${err.message}`, "err");
+      } finally {
+        els.loginOfficialV1Btn.disabled = false;
+        els.loginOfficialV1Btn.textContent = "✨ Connect Official v1";
+      }
+    }
+
     async function handleGcloudLogin() {
       els.loginGcloudBtn.disabled = true;
       els.loginGcloudBtn.textContent = "⏳ Launching gcloud OAuth…";
@@ -1275,6 +1365,7 @@
     }
 
     els.refreshBtn.addEventListener("click", refreshAll);
+    els.loginOfficialV1Btn.addEventListener("click", handleOfficialV1Login);
     els.loginRpcBtn.addEventListener("click", handleRpcLogin);
     els.openBrowserBtn.addEventListener("click", handleOpenSystemBrowser);
     els.loginGcloudBtn.addEventListener("click", handleGcloudLogin);

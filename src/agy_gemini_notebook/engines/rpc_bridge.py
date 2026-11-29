@@ -59,15 +59,17 @@ def _secure_storage_permissions(storage_file: Path, base_dir: Path) -> None:
             os.chmod(storage_file, 0o600)
 
 COMPLIANCE_NOTICE = (
-    "Compliance & Terms of Service Notice: "
-    "Engine 1 (`gcp_enterprise_rest` via `gcloud auth login` + `GCP_PROJECT_NUMBER`) uses the "
-    "100% official Google Cloud Discovery Engine v1alpha REST API. "
-    "Engine 2 (`rpc_bridge` via `notebooklm-py`) is an unofficial community bridge for "
-    "`notebooklm.google.com` that imports your existing local browser session (`--browser-cookies`, "
-    "without launching an automated Playwright browser on `accounts.google.com`). "
-    "Because `notebooklm.google.com` does not offer a public OAuth API, Engine 2 relies on "
-    "undocumented web RPCs (Terms of Service grey area—use at your own discretion, avoid high-frequency "
-    "automated scraping, and prefer Engine 1 for strict enterprise compliance)."
+    "Compliance & Terms of Service Notice (Tri-Engine Official-First): "
+    "Engine 1a (`google_notebook_v1` via `gcloud auth application-default login` + `GCP_PROJECT_ID`) "
+    "uses Google's official Gemini Notebook API (`notebook.googleapis.com/v1`, Public Preview) for "
+    "personal Google Accounts (CRUD, rename, web/YouTube/text sources, and UploadSource). "
+    "Engine 1b (`gcp_enterprise_rest` via `gcloud auth login` + `GCP_PROJECT_NUMBER`) uses the "
+    "100% official Google Cloud Discovery Engine v1alpha REST API for Workspace & Enterprise. "
+    "Engine 2 (`rpc_bridge` via `notebooklm-py`) is a complementary community bridge for "
+    "`notebooklm.google.com` (`--browser-cookies`, zero Playwright sign-in automation on "
+    "`accounts.google.com`) used only for capabilities missing from the official APIs (Grounded Q&A, "
+    "Fast/Deep Research, source full-text/search, Studio artifacts, Notes, consumer delete/share). "
+    "Set `NOTEBOOK_STRICT_OFFICIAL_ONLY=1` to disable Engine 2 fallback completely."
 )
 
 

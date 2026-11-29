@@ -1,13 +1,13 @@
 # 📓 Gemini Notebook by Chryzalide (`agy-gemini-notebook-plugin`)
 
-![Version](https://img.shields.io/badge/version-v1.0.7-blue)
+![Version](https://img.shields.io/badge/version-v1.1.0-blue)
 ![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-green)
 [![Author](https://img.shields.io/badge/author-Souryan%20Aug%C3%A9-purple)](https://souryan-auge.fr/)
 
-**Invoke and pilot Gemini Notebooks (NotebookLM & NotebookLM Enterprise) from Google Antigravity 2, VS Code, Cursor, Claude Code, and the CLI.**
+**Invoke and pilot Gemini Notebooks (Official API v1, NotebookLM & NotebookLM Enterprise) from Google Antigravity 2, VS Code, Cursor, Claude Code, and the CLI.**
 
-In the Gemini web app, users can attach a **Gemini Notebook (NotebookLM)** to a conversation for grounded, source-backed context. **`Gemini Notebook by Chryzalide`** (`agy-gemini-notebook-plugin`) is an independent, open-source community plugin that brings first-class Gemini Notebook integration—plus **autonomous notebook piloting, Fast & Deep Research, and Studio Artifact generation**—directly into **Google Antigravity 2**, **VS Code**, and any MCP-compatible agent harness.
+In November 2026, Google launched the official Consumer **Gemini Notebook API** (`notebook.googleapis.com/v1`) and remote MCP (`notebook.googleapis.com/mcp`) in Public Preview—currently covering **write-only ingestion and basic metadata** (no grounded Q&A, no Deep Research, no local file upload via MCP, and no Google Workspace accounts). **`Gemini Notebook by Chryzalide`** (`agy-gemini-notebook-plugin`) bridges that gap under a **Tri-Engine Official-First** architecture: routing supported CRUD & chunked `UploadSource` through Google's official APIs first, while adding **grounded Q&A, autonomous Fast & Deep Research, Studio Artifacts, local `.agents/notebook.json` binding, and the Antigravity 2 Sidecar UI**.
 
 ---
 
@@ -30,24 +30,36 @@ In the Gemini web app, users can attach a **Gemini Notebook (NotebookLM)** to a 
 
 ---
 
+## 🆚 Official Google Gemini Notebook API vs. Gemini Notebook by Chryzalide
+
+![Google Gemini Notebook API vs. Gemini Notebook by Chryzalide](assets/official-api-vs-plugin.png)
+
+Google's official `notebook.googleapis.com` Public Preview is a welcome step for basic notebook provisioning, but for coding agents and daily research workflows it remains **write-only ingestion**: agents cannot query a notebook, search passages, trigger Deep Research, upload local files over MCP, or authenticate with Google Workspace accounts. **`v1.1.0`** adopts an **Official-First Tri-Engine** design—using Google's official APIs wherever available (and optionally locking out unofficial fallback via `NOTEBOOK_STRICT_OFFICIAL_ONLY=1`) while delivering the complete IDE & agent experience.
+
+---
+
 ## ✨ Key Features
 
+- ✨ **Engine 1a — Official Consumer Gemini Notebook API (`notebook.googleapis.com/v1`)**:
+  - Uses standard Google Cloud ADC OAuth 2.0 (`gcloud auth application-default login` with `notebook` scope) + automatic 50-minute token caching and transparent `HTTP 401` retry.
+  - Handles `list`, `get`, `create`, `rename` (`PATCH`), `add_source` (`web`, `youtube`, `text`), and **chunked streaming Resumable `UploadSource` up to 200 MiB** directly from MCP/CLI (filling the gap in Google's remote MCP).
+- 🏢 **Engine 1b — Official Google Cloud Enterprise API (`v1alpha` Discovery Engine)**:
+  - 100% official OAuth 2.0 authentication via `gcloud auth login` for Google Workspace / Enterprise accounts (`GCP_PROJECT_NUMBER` + `roles/discoveryengine.notebooklmUser`).
+  - Full CRUD, `batchDelete`, IAM sharing, local `uploadFile`, Drive/YouTube/web ingestion, Audio Overviews, and Enterprise Grounded Q&A (`servingConfigs:answer`).
+- 💬 **Engine 2 — Complementary RPC Bridge (`notebooklm-py`)**:
+  - Automatically restricted only to capabilities missing from the official APIs—grounded Q&A with inline citations, passage search, autonomous Fast & Deep Research, Studio Artifacts (Audio, Briefing Docs, Study Guides, Mind Maps, Quizzes, Flashcards, Slide Decks), Notes, and consumer delete/share/Drive.
+  - Supports **Strict Official-Only Mode** (`NOTEBOOK_STRICT_OFFICIAL_ONLY=1`) to hard-block all unofficial RPC calls.
 - 🎯 **Invoke Notebooks by ID, Alias, or Fuzzy Title (`notebook_invoke` & `notebook_query`)**:
-  - Attach a default notebook (plus named aliases) to your repository via `.agents/notebook.json`.
+  - Attach a default notebook (plus named aliases and `strict_official_only` preferences) to your repository via `.agents/notebook.json`.
   - Invoke any notebook on the fly by ID, workspace alias, or fuzzy title match—with optional one-step grounded Q&A and inline source citations.
 - 🔬 **Autonomous Fast & Deep Research (`notebook_research`)**:
   - Pilot NotebookLM's **Fast Research** (`mode="fast"`), **Deep Research** (`mode="deep"`), and **Source Discovery** (`mode="discover"`) across the **Web** or **Google Drive**, and automatically import verified sources into your notebook.
 - 📝 **Documentary Research $\rightarrow$ Local Markdown Synthesis**:
   - Turn research findings and curated notebook Q&A directly into structured, source-cited `.md` decision records and technical briefs inside your local project workspace.
-- 🏢 **Engine 1 — Official Google Cloud API (`v1alpha` Discovery Engine)**:
-  - 100% official OAuth 2.0 authentication via `gcloud auth print-access-token` (no browser cookies required).
-  - Create/get/delete/share notebooks, upload local files (`sources:uploadFile`), ingest URLs/YouTube/Drive (`sources:batchCreate`), generate Audio Overviews, and run Enterprise Grounded Q&A (`servingConfigs:answer`).
-- 💬 **Engine 2 — Full RPC Bridge (`notebooklm-py` for Consumer & Enterprise)**:
-  - Automatic Dual-Engine fallback when `GCP_PROJECT_NUMBER` is not set—giving personal Google accounts (`notebooklm.google.com`) full CRUD, file uploads, source search, grounded Q&A with inline citations, Deep Research, Notes, and Studio Artifacts (Audio Overviews, Briefing Docs, Study Guides, Mind Maps, Quizzes, Flashcards, Slide Decks).
 - 🖥️ **Multi-Environment Ready (Antigravity 2 + VS Code + Cursor + CLI)**:
   - **Antigravity 2 Plugin**: Native MCP Server + Skill + Grounding Rule + Auxiliary Pane Sidecar UI (**Gemini Notebook by Chryzalide**).
   - **VS Code / Cursor / Claude Code**: Portable `scripts/run_mcp.sh` wrapper + MCP Resources (`notebook://active`) & Prompts (`invoke_notebook`, `deep_research_notebook`) + `--transport stdio|sse|streamable-http`.
-  - **Standalone CLI (`agy-gemini-notebook`)**: Setup, authenticate, invoke, query, sync files, and launch Deep Research from any terminal or agent bash tool.
+  - **Standalone CLI (`agy-gemini-notebook`)**: Setup, authenticate, invoke, query, rename, sync files, and launch Deep Research from any terminal or agent bash tool.
 
 ---
 
@@ -91,7 +103,7 @@ After ingesting technical documentation or completing a Deep Research session, u
 
 ---
 
-## 🏗️ Dual-Engine Architecture
+## 🏗️ Tri-Engine Official-First Architecture
 
 ```mermaid
 flowchart LR
@@ -102,46 +114,51 @@ flowchart LR
     end
 
     subgraph Server["Gemini Notebook by Chryzalide"]
-        MCP["FastMCP / MCPServer (21 Tools + Resources + Prompts)"]
+        MCP["FastMCP Server (21 Tools + EngineRouter)"]
     end
 
-    subgraph GCP["Engine 1: Official GCP API (v1alpha REST)"]
-        REST["discoveryengine.googleapis.com/v1alpha/.../notebooks"]
+    subgraph E1A["Engine 1a: Official Consumer API (v1)"]
+        V1["notebook.googleapis.com/v1 & upload/v1 (ADC OAuth2)"]
     end
 
-    subgraph RPC["Engine 2: RPC Bridge (notebooklm-py)"]
-        NLM["notebooklm.google.com (RAG, Deep Research, Studio)"]
+    subgraph E1B["Engine 1b: Official GCP Enterprise (v1alpha)"]
+        REST["discoveryengine.googleapis.com/v1alpha (Workspace / IAM)"]
+    end
+
+    subgraph RPC["Engine 2: Complementary RPC Bridge"]
+        NLM["notebooklm.google.com (Q&A, Deep Research, Studio)"]
     end
 
     AGY --> MCP
     VSC --> MCP
     CLI --> MCP
-    MCP -->|"CRUD, Upload, Share, Audio, Answer (gcloud OAuth2)"| REST
-    MCP -->|"Full CRUD, Grounded Q&A, Deep Research, Studio (RPC)"| NLM
+    MCP -->|"CRUD, Rename, Sources, UploadSource (Personal)"| V1
+    MCP -->|"Full Enterprise CRUD, Share, Drive, Answer"| REST
+    MCP -->|"Q&A, Deep Research, Full-Text, Studio, Delete/Share"| NLM
 ```
 
 ---
 
-## ⚖️ Google Terms of Service, OAuth Policy & Dual-Engine Compliance
+## ⚖️ Google Terms of Service, OAuth Policy & Tri-Engine Compliance
 
-Because this plugin bridges both **Google Cloud Enterprise APIs** and **consumer Google NotebookLM**, it is designed around strict separation of credentials and transparent compliance boundaries:
+Because this plugin bridges **official Google APIs** and **complementary web RPC features**, it enforces strict credential separation, minimal grey-area surface, and transparent compliance boundaries:
 
 1. **Zero Gemini CLI / Antigravity OAuth Siphoning**:
    - This plugin **never** reads, extracts, or repurposes internal OAuth tokens belonging to Google Antigravity 2, Gemini CLI, or Cloud Code (`cloudcode-pa.googleapis.com`).
 2. **Zero Automated Browser Sign-In on `accounts.google.com`**:
    - In accordance with **Google Identity's OAuth 2.0 Policy ("Use Secure Browsers")**, this plugin **never** launches a Playwright/Puppeteer/Selenium-controlled browser window on `accounts.google.com` and **never** uses stealth flags such as `--disable-blink-features=AutomationControlled`.
-3. **Engine 1 — Official Google Cloud NotebookLM Enterprise (`v1alpha` REST API) — 100% Official & Supported**:
-   - Uses standard Google Cloud OAuth 2.0 Bearer tokens (`gcloud auth login` / `gcloud auth print-access-token`) against `https://{ENDPOINT_LOCATION}-discoveryengine.googleapis.com/v1alpha/projects/{PROJECT_NUMBER}/locations/{LOCATION}/notebooks`.
-   - **Recommended for corporate, production, and strict-compliance environments.**
+3. **Engine 1a — Official Consumer Gemini Notebook API (`notebook.googleapis.com/v1`) — 100% Official (Public Preview)**:
+   - Uses standard Google Cloud Application Default Credentials (`gcloud auth application-default login` with `notebook` scope) for personal Google Accounts, handling CRUD, rename, standard sources, and chunked `UploadSource` without browser cookies.
+4. **Engine 1b — Official Google Cloud NotebookLM Enterprise (`v1alpha` REST API) — 100% Official & Supported**:
+   - Uses standard Google Cloud OAuth 2.0 Bearer tokens (`gcloud auth login` / `gcloud auth print-access-token`) for Google Workspace / Enterprise environments (`GCP_PROJECT_NUMBER`).
+5. **Strict Official-Only Mode (`NOTEBOOK_STRICT_OFFICIAL_ONLY=1`)**:
+   - Set `NOTEBOOK_STRICT_OFFICIAL_ONLY=1` (or `strict_official_only: true` in `.agents/notebook.json`) to **hard-block** Engine 2 completely and restrict execution exclusively to official Google APIs.
 
 > [!WARNING]
-> **Engine 2 (`rpc_bridge.py` / `notebooklm-py`) — Unofficial Web RPC Grey-Area Notice**:
-> Consumer Google NotebookLM (`notebooklm.google.com`) does not yet offer a public OAuth 2.0 API. To support personal Google accounts, grounded conversational RAG, and Deep Research, **Engine 2** imports cookies from a real system browser session where you are already signed in (`--browser-cookies auto|chrome|brave|firefox|edge|chromium|...`) and communicates with `notebooklm.google.com`'s internal `batchexecute` RPC endpoints via `notebooklm-py`.
->
-> Because Google's Terms of Service generally restrict unauthorized automated access to non-public web endpoints, **Engine 2 operates in a technical "grey area"** (similar to community NotebookLM MCP clients):
-> - Use Engine 2 **at your own discretion** for personal workflows, experimentation, and low-frequency interactive queries from your IDE.
-> - Avoid high-volume automated scraping or bulk unattended polling on personal Google accounts.
-> - For strict organizational compliance, configure **Engine 1 (`GCP_PROJECT_NUMBER` + `gcloud auth login`)**.
+> **Engine 2 (`rpc_bridge.py` / `notebooklm-py`) — Complementary Unofficial Web RPC Notice**:
+> Because Google's official `notebook.googleapis.com/v1` Public Preview does not yet expose Grounded Q&A, Deep Research, full-text source retrieval, Studio artifacts, or consumer delete/share, **Engine 2** fills only those missing capabilities by importing cookies from your real system browser (`--browser-cookies`) and calling `notebooklm.google.com`'s internal `batchexecute` RPCs.
+> - Under `v1.1.0`'s **Official-First** routing, Engine 2 is no longer used for CRUD, rename, standard source ingestion, or file uploads once Engine 1a (`GCP_PROJECT_ID` + ADC) or Engine 1b (`GCP_PROJECT_NUMBER`) is configured.
+> - Use Engine 2 **at your own discretion** for interactive IDE queries/research, or enable `NOTEBOOK_STRICT_OFFICIAL_ONLY=1` for zero grey-area usage.
 
 ---
 
@@ -195,14 +212,21 @@ If you prefer to execute each setup action manually:
    ln -s "$(pwd)" ~/.gemini/config/plugins/gemini-notebook
    ```
 3. **Authenticate your preferred engine**:
-   - **Engine 1 (Official Google Cloud NotebookLM Enterprise — `v1alpha` REST API)**:
+   - **Engine 1a (Official Consumer Gemini Notebook API v1 — Recommended for Personal Google Accounts)**:
+     ```bash
+     export GCP_PROJECT_ID="your-gcp-project-id"
+     .venv/bin/agy-gemini-notebook login --official-api --project "$GCP_PROJECT_ID"
+     # Optional: disable Engine 2 grey-area fallback completely
+     # export NOTEBOOK_STRICT_OFFICIAL_ONLY=1
+     ```
+   - **Engine 1b (Official Google Cloud NotebookLM Enterprise — `v1alpha` REST API for Workspace)**:
      ```bash
      export GCP_PROJECT_NUMBER="123456789012"
      export GCP_LOCATION="global"          # global, us, or eu
      export GCP_ENDPOINT_LOCATION="global" # global, us, or eu
      .venv/bin/agy-gemini-notebook login --gcloud
      ```
-   - **Engine 2 (Personal / Workspace Google Account — `notebooklm.google.com`, Grey Area)**:
+   - **Engine 2 (Optional Complementary RPC Bridge — Enables Q&A, Deep Research & Studio)**:
      Make sure you are signed in to [https://notebooklm.google.com/](https://notebooklm.google.com/) in your regular browser, then import the session in 1 second:
      ```bash
      .venv/bin/agy-gemini-notebook login --browser-cookies auto
@@ -261,10 +285,13 @@ agy-gemini-notebook setup --login
 # Check engine auth, active workspace binding, and compliance notice
 agy-gemini-notebook status
 
-# Import Google NotebookLM session from your normal browser (auto, chrome, brave, firefox, etc.)
+# Authenticate Official Consumer API v1 (ADC with `notebook` scope)
+agy-gemini-notebook login --official-api --project your-gcp-project-id
+
+# Optional: import browser session for Engine 2 (Q&A, Deep Research, Studio)
 agy-gemini-notebook login --browser-cookies auto
 
-# Or authenticate Official Engine 1 via Google Cloud SDK
+# Or authenticate Official Engine 1b (Enterprise) via Google Cloud SDK
 agy-gemini-notebook login --gcloud
 
 # Invoke a notebook by fuzzy title or alias and ask a grounded question
@@ -284,25 +311,25 @@ agy-gemini-notebook sync README.md docs/architecture.md
 
 | Category | MCP Tool | Engine | Description |
 | :--- | :--- | :--- | :--- |
-| **Workspace & Invocation** | `notebook_status` | Local + Dual | Show active `.agents/notebook.json` binding, `setup_ready`, engine auth readiness, and compliance notice |
-| | `notebook_login` | Dual | Import an existing system browser session (`browser_cookies="auto"`), open `notebooklm.google.com` in the OS browser, or run `gcloud auth login` (never launches Playwright on `accounts.google.com`) |
-| | `notebook_attach` | Local | Attach a default notebook (or register an `--alias`) to the workspace |
-| | `notebook_invoke` | Dual | Resolve a notebook by ID, alias, or fuzzy title, inspect sources, and optionally run a grounded query |
-| **Notebook CRUD & Sharing** | `notebook_list` | Dual | List notebooks (`v1alpha` recently viewed or RPC full list) |
-| | `notebook_get` | Dual | Retrieve notebook metadata and normalized source list |
-| | `notebook_create` | Dual | Create a new Gemini Notebook (and optionally bind it to the workspace) |
-| | `notebook_delete` | Dual | Delete one or more notebooks |
-| | `notebook_rename` | Engine 2 (RPC) | Rename an existing notebook |
-| | `notebook_share` | Dual | Share a notebook with users or toggle public link sharing |
-| **Sources & Code Sync** | `notebook_sync_files` | Dual | Upload local workspace files (`.md`, `.pdf`, `.txt`, `.docx`, etc.) into a notebook |
-| | `notebook_add_source` | Dual | Ingest a web URL, raw text, YouTube video, or Google Drive document |
-| | `notebook_delete_sources` | Dual | Delete specific sources from a notebook |
+| **Workspace & Invocation** | `notebook_status` | Local + Tri-Engine | Show `.agents/notebook.json` binding, `routing_mode`, `setup_ready`, auth status across all 3 engines, and compliance notice |
+| | `notebook_login` | Tri-Engine | Authenticate Official API v1 (`official_api=True`), GCP Enterprise (`gcloud=True`), or import Engine 2 session (`browser_cookies="auto"`) |
+| | `notebook_attach` | Local | Attach a default notebook (plus `--alias`, `gcp_project_id`, `strict_official_only`) to the workspace |
+| | `notebook_invoke` | Tri-Engine | Resolve a notebook by ID, alias, or fuzzy title, inspect sources (`v1`/`v1alpha`/`rpc`), and optionally run a grounded query |
+| **Notebook CRUD & Sharing** | `notebook_list` | Tri-Engine (`1a > 1b > 2`) | List notebooks (`v1/notebooks`, `v1alpha` recently viewed, or RPC full list) |
+| | `notebook_get` | Tri-Engine (`1a > 1b > 2`) | Retrieve notebook metadata and normalized source list |
+| | `notebook_create` | Tri-Engine (`1a > 1b > 2`) | Create a new Gemini Notebook (and optionally bind it to the workspace) |
+| | `notebook_delete` | Engine 1b / Engine 2 | Delete one or more notebooks (`v1alpha` `batchDelete` or RPC bridge) |
+| | `notebook_rename` | Engine 1a (`v1 PATCH`) / Engine 2 | Rename an existing notebook via Official `v1` `PATCH` or RPC bridge |
+| | `notebook_share` | Engine 1b / Engine 2 | Share a notebook with users (Enterprise IAM) or toggle public link sharing (RPC) |
+| **Sources & Code Sync** | `notebook_sync_files` | Tri-Engine (`1a > 1b > 2`) | Upload local workspace files (up to 200 MiB via chunked Resumable `UploadSource` in `v1`!) |
+| | `notebook_add_source` | Tri-Engine (`1a > 1b > 2`) | Ingest a web URL, raw text, YouTube video (`v1`/`v1alpha`/`rpc`), or Google Drive document (`1b`/`2`) |
+| | `notebook_delete_sources` | Engine 1b / Engine 2 | Delete specific sources from a notebook |
 | | `notebook_search_sources` | Engine 2 (RPC) | Keyword/semantic search across sources inside a notebook |
 | | `notebook_get_source_text` | Engine 2 (RPC) | Extract the full indexed plain text of a specific source |
-| **Grounded Q&A & Research** | `notebook_query` | Dual | Ask a grounded RAG question with inline citations (and optionally save as a note) |
+| **Grounded Q&A & Research** | `notebook_query` | Engine 1b (`engine_id`) / Engine 2 | Ask a grounded RAG question with inline citations (and optionally save as a note) |
 | | `notebook_research` | Engine 2 (RPC) | Launch **Fast Research** (`fast`), **Deep Research** (`deep`), or **Source Discovery** (`discover`) on Web or Drive |
 | | `notebook_research_status` | Engine 2 (RPC) | Poll or cancel an asynchronous research task and auto-import discovered sources |
-| **Studio Artifacts & Notes** | `notebook_create_audio` | Dual | Generate a podcast **Audio Overview** |
+| **Studio Artifacts & Notes** | `notebook_create_audio` | Engine 1b / Engine 2 | Generate a podcast **Audio Overview** |
 | | `notebook_generate_artifact` | Engine 2 (RPC) | Generate a Briefing Doc, Study Guide, Mind Map, Quiz, Flashcards, or Slide Deck |
 | | `notebook_notes` | Engine 2 (RPC) | List, create, update, or delete persistent notes inside a notebook |
 
@@ -311,6 +338,17 @@ agy-gemini-notebook sync README.md docs/architecture.md
 ## 📦 Versioning & Changelog
 
 This project follows strict, transparent versioning. **Every version update and change made to the repository must be documented, explained, and recorded in this section of `README.md`** (and kept synchronized across `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`).
+
+### `v1.1.0` (2026-11-30) — Tri-Engine *Official-First* Architecture (Google Gemini Notebook API `v1` Integration)
+
+- **Official Consumer Gemini Notebook API `v1` Client (`src/agy_gemini_notebook/engines/google_notebook_v1.py`)**:
+  - **Why**: Google's new `https://notebook.googleapis.com/v1` Public Preview and remote MCP (`https://notebook.googleapis.com/mcp`) introduced official OAuth 2.0 support for personal Google Accounts, but Google's remote MCP lacks local file upload (`UploadSource` is REST-only), tokens expire every hour, and the API does not yet support Q&A, Deep Research, full-text search, Studio artifacts, `delete`, or `share`. Relying on Engine 2 (`rpc_bridge`) for CRUD/ingestion when an official API exists created unnecessary Terms of Service exposure.
+  - **How**: Implemented `GoogleNotebookV1Client` covering `list_notebooks`, `get_notebook` (with concurrent paginated `list_sources`), `create_notebook`, `rename_notebook` (`PATCH`), `add_source` (`text_content`, `web_content`, YouTube), and **8 MiB chunked streaming Resumable `UploadSource` up to Google's 200 MiB ceiling** (enforcing `X-Goog-Upload-URL` authority validation, stripping `Authorization` on Step 2, and enforcing workspace containment + `.env`/secret blocklists). Added a 50-minute ADC token cache (`PluginConfig.get_notebook_v1_token`) with single automatic refresh-and-retry on `HTTP 401`, plus clear structured diagnostics for `403 WORKSPACE_ACCOUNT_NOT_SUPPORTED` and `404` onboarding errors.
+- **Capability-Based Tri-Engine *Official-First* Router (`src/agy_gemini_notebook/engines/router.py`, `mcp_server.py`, `config.py`)**:
+  - **Why**: Users should automatically use 100% official Google APIs for every supported operation while seamlessly retaining Engine 2 (`rpc_bridge`) only for missing capabilities—or locking out Engine 2 completely in compliance-sensitive workflows.
+  - **How**: Added `EngineRouter` (`resolve_engine_for_capability`, `OperationCapability`) prioritizing **Engine 1b (`gcp_enterprise_rest`)** for Workspace/Enterprise (`GCP_PROJECT_NUMBER`), **Engine 1a (`google_notebook_v1`)** for personal accounts (`GCP_PROJECT_ID` + ADC), and restricting **Engine 2 (`rpc_bridge`)** strictly to unsupported operations. Added `NOTEBOOK_STRICT_OFFICIAL_ONLY=1` / `strict_official_only` (returning `status: "official_api_limitation"` instead of calling Engine 2), extended `extract_and_validate_resource_id()` to accept consumer `notebooks/{id}[/sources/{sid}]` paths, and upgraded `notebook_rename` from RPC-only to Tri-Engine (`v1` `PATCH` first).
+- **CLI, Sidecar UI & Visual Comparison Assets (`cli.py`, `scripts/setup.sh`, `sidecars/notebook_context_panel/`, `assets/official-api-vs-plugin.png`, `tests/test_google_notebook_v1.py`)**:
+  - **Why & How**: Added `--official-api`, `--project`, `--no-launch-browser`, `rename`, and `--strict-official` to the CLI and `setup.sh`; upgraded the Sidecar UI (`ui.html` & `server.py`) to display all 3 engines, an **"✨ Connect Official v1"** button, and `v1` source `state` (`ACTIVE`/`PROCESSING`/`FAILED`) normalization; embedded the official API vs. plugin comparison chart (`assets/official-api-vs-plugin.png`) into `README.md`; and added dedicated unit/security tests in `tests/test_google_notebook_v1.py`.
 
 ### `v1.0.7` (2026-11-07) — Comprehensive Security Hardening (Cloudflare 6-Phase Security Audit Remediation)
 

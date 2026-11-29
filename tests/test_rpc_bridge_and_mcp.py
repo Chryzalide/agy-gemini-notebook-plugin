@@ -15,10 +15,12 @@ from agy_gemini_notebook.cli import build_parser
 from agy_gemini_notebook.config import (
     PluginConfig,
     WorkspaceNotebookBinding,
+    clear_adc_token_cache,
     load_workspace_binding,
     save_workspace_binding,
 )
 from agy_gemini_notebook.engines.gcp_enterprise_rest import GcpNotebookEnterpriseClient
+from agy_gemini_notebook.engines.google_notebook_v1 import GoogleNotebookV1Client
 from agy_gemini_notebook.engines.rpc_bridge import NotebookRpcBridge
 from agy_gemini_notebook.mcp_server import (
     notebook_add_source,
@@ -333,7 +335,16 @@ def mock_rpc_client(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
 
     monkeypatch.setattr(NotebookRpcBridge, "_open_client", _fake_open_client)
     monkeypatch.setattr(NotebookRpcBridge, "is_available", staticmethod(lambda: True))
-    monkeypatch.delenv("GCP_PROJECT_NUMBER", raising=False)
+    clear_adc_token_cache()
+    for env_key in (
+        "GCP_PROJECT_NUMBER",
+        "GCP_PROJECT_ID",
+        "GOOGLE_CLOUD_PROJECT",
+        "NOTEBOOK_API_PROJECT_ID",
+        "NOTEBOOK_API_ACCESS_TOKEN",
+        "NOTEBOOK_STRICT_OFFICIAL_ONLY",
+    ):
+        monkeypatch.delenv(env_key, raising=False)
     return fake_client
 
 
@@ -954,5 +965,127 @@ async def test_security_rpc_login_option_injection_and_file_containment(
             notebook_id="nb-rpc-1",
             workspace_dir=str(tmp_path),
         )
+
+
+@pytest.mark.asyncio
+async def test_tri_engine_official_first_hybrid_and_strict_official_mode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_rpc_client: MagicMock,
+) -> None:
+    """Verify Official-First Hybrid routes supported ops to v1, missing ops to RPC, and strict mode blocks RPC."""
+
+    def v1_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "GET" and path == "/v1/notebooks":
+            return httpx.Response(
+                200,
+                json={"notebooks": [{"name": "notebooks/nb-v1-alpha", "displayName": "Official V1"}]},
+            )
+        if request.method == "POST" and path == "/v1/notebooks":
+            return httpx.Response(
+                200,
+                json={"name": "notebooks/nb-v1-alpha", "displayName": "Official V1"},
+            )
+        if request.method == "PATCH" and path == "/v1/notebooks/nb-v1-alpha":
+            return httpx.Response(
+                200,
+                json={"name": "notebooks/nb-v1-alpha", "displayName": "Official Renamed"},
+            )
+        if request.method == "POST" and path == "/v1/notebooks/nb-v1-alpha/sources":
+            return httpx.Response(
+                200,
+                json={
+                    "name": "notebooks/nb-v1-alpha/sources/src-web-1",
+                    "displayName": "Docs",
+                    "state": "ACTIVE",
+                },
+            )
+        if request.method == "POST" and path == "/upload/v1/notebooks/nb-v1-alpha/sources:upload":
+            return httpx.Response(
+                200,
+                headers={"X-Goog-Upload-URL": "https://notebook.googleapis.com/upload/v1/up-sess"},
+            )
+        if request.method == "POST" and path == "/upload/v1/up-sess":
+            return httpx.Response(
+                200,
+                json={
+                    "name": "notebooks/nb-v1-alpha/sources/src-file-v1",
+                    "displayName": "README.md",
+                    "state": "ACTIVE",
+                    "mimeType": "text/markdown",
+                },
+            )
+        return httpx.Response(404)
+
+    v1_transport = httpx.MockTransport(v1_handler)
+    orig_v1_init = GoogleNotebookV1Client.__init__
+
+    def _patched_v1_init(self: GoogleNotebookV1Client, *args: Any, **kwargs: Any) -> None:
+        kwargs.setdefault("transport", v1_transport)
+        orig_v1_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(GoogleNotebookV1Client, "__init__", _patched_v1_init)
+    monkeypatch.setenv("GCP_PROJECT_ID", "my-v1-project")
+    monkeypatch.setenv("NOTEBOOK_API_ACCESS_TOKEN", "mock-v1-token")
+    monkeypatch.setattr(NotebookRpcBridge, "has_saved_session", lambda self: True)
+
+    status = await notebook_status(workspace_dir=str(tmp_path))
+    assert status["google_notebook_v1"]["configured"] is True
+    assert status["google_notebook_v1"]["adc_authenticated"] is True
+    assert status["routing_mode"] == "official_first_hybrid"
+
+    # Official-First routes CRUD, rename, standard add_source, and sync_files to google_notebook_v1
+    listed = await notebook_list(workspace_dir=str(tmp_path))
+    assert listed["engine"] == "google_notebook_v1"
+
+    created = await notebook_create(title="Official V1", workspace_dir=str(tmp_path))
+    assert created["engine"] == "google_notebook_v1"
+    assert created["notebookId"] == "nb-v1-alpha"
+
+    renamed = await notebook_rename(new_title="Official Renamed", workspace_dir=str(tmp_path))
+    assert renamed["engine"] == "google_notebook_v1"
+    assert renamed["title"] == "Official Renamed"
+
+    added = await notebook_add_source(
+        source_type="web",
+        value="https://developers.google.com/notebook/docs",
+        title="Docs",
+        workspace_dir=str(tmp_path),
+    )
+    assert added["engine"] == "google_notebook_v1"
+
+    doc = tmp_path / "README.md"
+    doc.write_text("# Official Upload\n", encoding="utf-8")
+    synced = await notebook_sync_files(file_paths=[str(doc)], workspace_dir=str(tmp_path))
+    assert synced["engine"] == "google_notebook_v1"
+
+    # Missing v1 capabilities seamlessly fall back to Engine 2 in hybrid mode
+    qa = await notebook_query(question="How does routing work?", workspace_dir=str(tmp_path))
+    assert qa["engine"] == "rpc_bridge"
+    mock_rpc_client.chat.ask.assert_awaited()
+
+    # Strict Official-Only mode hard-blocks Engine 2 fallback
+    monkeypatch.setenv("NOTEBOOK_STRICT_OFFICIAL_ONLY", "1")
+    mock_rpc_client.chat.ask.reset_mock()
+    blocked_qa = await notebook_query(question="Should be blocked", workspace_dir=str(tmp_path))
+    assert blocked_qa["status"] == "official_api_limitation"
+    assert blocked_qa["strict_official_only"] is True
+    mock_rpc_client.chat.ask.assert_not_awaited()
+
+    blocked_res = await notebook_research(query="AI agents", workspace_dir=str(tmp_path))
+    assert blocked_res["status"] == "official_api_limitation"
+
+    # CLI parser accepts new v1.1.0 flags and rename command
+    parser = build_parser()
+    parsed_login = parser.parse_args(
+        ["login", "--official-api", "--project", "my-v1-project", "--no-launch-browser"]
+    )
+    assert parsed_login.official_api is True
+    assert parsed_login.project == "my-v1-project"
+    parsed_rename = parser.parse_args(["-e", "official", "rename", "New Name"])
+    assert parsed_rename.command == "rename"
+    assert parsed_rename.new_title == "New Name"
+
 
 

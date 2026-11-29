@@ -1,8 +1,8 @@
 {
   "name": "gemini-notebook",
   "displayName": "Gemini Notebook by Chryzalide",
-  "version": "1.0.7",
-  "description": "Connect Antigravity 2 conversations and workspaces to Gemini Notebooks (NotebookLM & NotebookLM Enterprise) for grounded context, source synchronization, Deep Research, and interactive Q&A.",
+  "version": "1.1.0",
+  "description": "Tri-Engine Official-First plugin connecting Antigravity 2, VS Code, Cursor & CLI to Gemini Notebooks (Official API v1, GCP Enterprise v1alpha & complementary Q&A / Deep Research).",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Run the Gemini Notebook setup and authentication workflow for this workspace",

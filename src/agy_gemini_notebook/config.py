@@ -6,6 +6,8 @@ import json
 import os
 import re
 import subprocess
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -14,9 +16,16 @@ from pydantic import BaseModel, Field, field_validator
 ALLOWED_GCP_ENDPOINT_LOCATIONS: frozenset[str] = frozenset({"us", "eu", "global"})
 _SAFE_LOCATION_RE = re.compile(r"^[a-z0-9-]+$")
 _SAFE_RESOURCE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_SAFE_PROJECT_ID_RE = re.compile(r"^(?:[a-z][a-z0-9-]{4,28}[a-z0-9]|[0-9]{4,24})$")
 _GCP_RESOURCE_NAME_RE = re.compile(
     r"^projects/[A-Za-z0-9._-]+/locations/[a-z0-9-]+/notebooks/([A-Za-z0-9._-]+)(?:/sources/([A-Za-z0-9._-]+))?$"
 )
+_CONSUMER_RESOURCE_NAME_RE = re.compile(
+    r"^notebooks/([A-Za-z0-9._-]+)(?:/sources/([A-Za-z0-9._-]+))?$"
+)
+_ADC_TOKEN_TTL_SECONDS = 3000.0  # 50 minutes (proactively refresh before 1-hour GCP expiry)
+_ADC_TOKEN_LOCK = threading.Lock()
+_ADC_TOKEN_CACHE: dict[str, Any] = {"token": None, "expires_at": 0.0}
 _BLOCKED_SYNC_NAMES: frozenset[str] = frozenset(
     {
         ".env",
@@ -36,13 +45,14 @@ _BLOCKED_SYNC_NAMES: frozenset[str] = frozenset(
 
 
 def extract_and_validate_resource_id(raw_id: str, field_name: str = "resource_id") -> str:
-    """Extract a bare resource ID (stripping canonical `projects/.../notebooks/` if present) and validate characters."""
+    """Extract a bare resource ID from GCP Enterprise or Consumer v1 paths and validate characters."""
     cleaned = (raw_id or "").strip()
     if "/" in cleaned:
-        m = _GCP_RESOURCE_NAME_RE.match(cleaned)
+        m = _GCP_RESOURCE_NAME_RE.match(cleaned) or _CONSUMER_RESOURCE_NAME_RE.match(cleaned)
         if not m:
             raise ValueError(
-                f"Invalid {field_name} {raw_id!r}: resource paths must match canonical 'projects/<project>/locations/<loc>/notebooks/<id>'."
+                f"Invalid {field_name} {raw_id!r}: resource paths must match canonical "
+                "'projects/<project>/locations/<loc>/notebooks/<id>' or 'notebooks/<id>'."
             )
         cleaned = m.group(2) or m.group(1)
 
@@ -56,6 +66,28 @@ def extract_and_validate_resource_id(raw_id: str, field_name: str = "resource_id
             f"Invalid {field_name} {raw_id!r}: must contain only alphanumeric characters, dots, underscores, or hyphens."
         )
     return cleaned
+
+
+def validate_gcp_project_id(value: str | None) -> str | None:
+    """Ensure `gcp_project_id` (if set) is a safe Google Cloud project ID or number."""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if not _SAFE_PROJECT_ID_RE.match(cleaned):
+        raise ValueError(
+            f"Invalid gcp_project_id {value!r}: expected a lowercase GCP project ID "
+            "(6-30 chars, letters/digits/hyphens) or numeric project number."
+        )
+    return cleaned
+
+
+def clear_adc_token_cache() -> None:
+    """Clear the cached Application Default Credentials OAuth token."""
+    with _ADC_TOKEN_LOCK:
+        _ADC_TOKEN_CACHE["token"] = None
+        _ADC_TOKEN_CACHE["expires_at"] = 0.0
 
 
 def validate_gcp_endpoint_location(value: str) -> str:
@@ -128,7 +160,7 @@ class WorkspaceNotebookBinding(BaseModel):
     title: str | None = Field(default=None, description="Human-readable notebook title")
     engine: str = Field(
         default="auto",
-        description="Preferred engine: 'gcp_rest', 'rpc_bridge', or 'auto'",
+        description="Preferred engine: 'auto', 'google_notebook_v1', 'gcp_rest', or 'rpc_bridge'",
     )
     active_source_ids: list[str] = Field(
         default_factory=list,
@@ -138,6 +170,14 @@ class WorkspaceNotebookBinding(BaseModel):
         default_factory=dict,
         description="Optional mapping of short alias names to notebook IDs for multi-notebook workspaces",
     )
+    gcp_project_id: str | None = Field(
+        default=None,
+        description="Google Cloud Project ID for official Consumer Gemini Notebook API v1",
+    )
+    strict_official_only: bool = Field(
+        default=False,
+        description="Hard-block unofficial Engine 2 RPC fallback; allow only official Google APIs",
+    )
     gcp_project_number: str | None = Field(default=None)
     gcp_location: str = Field(default="global")
     gcp_endpoint_location: str = Field(default="global")
@@ -145,6 +185,11 @@ class WorkspaceNotebookBinding(BaseModel):
         default=None,
         description="Optional Discovery Engine app/engine ID for Enterprise Grounded Q&A",
     )
+
+    @field_validator("gcp_project_id")
+    @classmethod
+    def _check_project_id(cls, v: str | None) -> str | None:
+        return validate_gcp_project_id(v)
 
     @field_validator("notebook_id")
     @classmethod
@@ -191,6 +236,22 @@ class WorkspaceNotebookBinding(BaseModel):
 class PluginConfig(BaseModel):
     """Global configuration resolved from environment variables and workspace files."""
 
+    gcp_project_id: str | None = Field(
+        default_factory=lambda: (
+            os.environ.get("NOTEBOOK_API_PROJECT_ID")
+            or os.environ.get("GCP_PROJECT_ID")
+            or os.environ.get("GOOGLE_CLOUD_PROJECT")
+        )
+    )
+    notebook_api_access_token: str | None = Field(
+        default_factory=lambda: os.environ.get("NOTEBOOK_API_ACCESS_TOKEN")
+    )
+    strict_official_only: bool = Field(
+        default_factory=lambda: (
+            os.environ.get("NOTEBOOK_STRICT_OFFICIAL_ONLY", "").strip().lower()
+            in ("1", "true", "yes", "on")
+        )
+    )
     gcp_project_number: str | None = Field(
         default_factory=lambda: os.environ.get("GCP_PROJECT_NUMBER")
     )
@@ -233,6 +294,47 @@ class PluginConfig(BaseModel):
                 "Unable to obtain Google Cloud access token. "
                 "Run `gcloud auth login` or set GCP_ACCESS_TOKEN."
             ) from exc
+
+    def get_notebook_v1_token(self, force_refresh: bool = False) -> str:
+        """Retrieve a cached OAuth2 ADC Bearer token for `notebook.googleapis.com/v1`."""
+        if self.notebook_api_access_token:
+            return self.notebook_api_access_token.strip()
+
+        now = time.monotonic()
+        with _ADC_TOKEN_LOCK:
+            cached_tok = _ADC_TOKEN_CACHE.get("token")
+            expires_at = float(_ADC_TOKEN_CACHE.get("expires_at") or 0.0)
+            if not force_refresh and cached_tok and now < expires_at:
+                return str(cached_tok)
+
+        try:
+            result = subprocess.run(
+                ["gcloud", "auth", "application-default", "print-access-token"],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=10,
+            )
+            token = result.stdout.strip()
+            if not token:
+                raise ValueError("Empty token returned by gcloud ADC.")
+        except Exception as exc:
+            raise RuntimeError(
+                "Unable to obtain Google Cloud Application Default Credentials (ADC) token. "
+                "Run `agy-gemini-notebook login --official-api` or set NOTEBOOK_API_ACCESS_TOKEN."
+            ) from exc
+
+        with _ADC_TOKEN_LOCK:
+            _ADC_TOKEN_CACHE["token"] = token
+            _ADC_TOKEN_CACHE["expires_at"] = time.monotonic() + _ADC_TOKEN_TTL_SECONDS
+        return token
+
+    def has_notebook_v1_token(self) -> bool:
+        """Return True if an ADC or env access token is available for `notebook.googleapis.com/v1`."""
+        try:
+            return bool(self.get_notebook_v1_token())
+        except RuntimeError:
+            return False
 
 
 def resolve_workspace_dir(workspace_dir: str | Path | None = None) -> Path:
@@ -292,6 +394,12 @@ def describe_environment(workspace_dir: str | Path | None = None) -> dict[str, A
     """Return diagnostic status of engines and current workspace notebook binding."""
     cfg = PluginConfig()
     binding = load_workspace_binding(workspace_dir)
+
+    raw_project_id = cfg.gcp_project_id or (binding.gcp_project_id if binding else None)
+    project_id = validate_gcp_project_id(raw_project_id)
+    strict_official = bool(cfg.strict_official_only or (binding.strict_official_only if binding else False))
+    has_adc_token = cfg.has_notebook_v1_token() if (project_id or cfg.notebook_api_access_token) else False
+
     has_gcloud_token = False
     try:
         has_gcloud_token = bool(cfg.get_gcloud_token())
@@ -305,6 +413,14 @@ def describe_environment(workspace_dir: str | Path | None = None) -> dict[str, A
         "workspace_dir": str(Path(workspace_dir) if workspace_dir else resolve_workspace_dir()),
         "binding_file": str(get_binding_path(workspace_dir)),
         "attached_notebook": binding.model_dump() if binding else None,
+        "google_notebook_v1": {
+            "configured": bool(project_id),
+            "project_id": project_id,
+            "adc_authenticated": has_adc_token,
+            "strict_official_only": strict_official,
+            "api_endpoint": "https://notebook.googleapis.com/v1",
+            "compliance_status": "official_google_api_preview",
+        },
         "gcp_enterprise_rest": {
             "configured": bool(project_num),
             "project_number": project_num,
@@ -316,5 +432,6 @@ def describe_environment(workspace_dir: str | Path | None = None) -> dict[str, A
             ),
             "engine_id": engine_id,
             "gcloud_authenticated": has_gcloud_token,
+            "compliance_status": "official_google_cloud_api",
         },
     }

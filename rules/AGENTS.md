@@ -2,9 +2,12 @@
 
 When this plugin (`gemini-notebook` / **Gemini Notebook by Chryzalide**) is enabled in Antigravity 2 or configured in an IDE workspace:
 
-1. **First-Time Setup & Workspace Notebook Awareness**:
+1. **First-Time Setup & Workspace Notebook Awareness (Official-First)**:
    - Check if the active workspace contains a `.agents/notebook.json` binding (or call `notebook_status` / `notebook_invoke` from `gemini_notebook_mcp`).
-   - If `notebook_status` reports `setup_ready: false` (or a tool returns `status: "auth_required"`), guide the user through the setup workflow by calling `notebook_login(browser_cookies="auto")` for Engine 2 (imports active browser session without Playwright sign-in automation; note the unofficial RPC grey-area disclaimer) or `notebook_login(gcloud=True)` + `GCP_PROJECT_NUMBER` for Engine 1 (100% official Google Cloud API).
+   - If `notebook_status` reports `setup_ready: false` (or a tool returns `status: "auth_required"`), prioritize official authentication first:
+     - **Engine 1a (Official Consumer API v1 — personal Google Accounts)**: `notebook_login(official_api=True, project_id="<GCP_PROJECT_ID>")`.
+     - **Engine 1b (Official Enterprise v1alpha — Workspace)**: `notebook_login(gcloud=True)` + `GCP_PROJECT_NUMBER`.
+     - **Engine 2 (Optional Complementary RPC Bridge for Q&A, Deep Research & Studio)**: `notebook_login(browser_cookies="auto")` (imports active browser session without Playwright sign-in automation; note the unofficial RPC grey-area disclaimer). Respect `NOTEBOOK_STRICT_OFFICIAL_ONLY=1` / `strict_official_only` if enabled.
    - When a Gemini Notebook is attached to the workspace and the user asks architectural, domain, specification, or research questions, prioritize querying the attached notebook (`notebook_query` or `notebook_search_sources`) before making assumptions.
    - When the user asks to "invoke" a notebook by name, alias, or ID, call `notebook_invoke`.
 

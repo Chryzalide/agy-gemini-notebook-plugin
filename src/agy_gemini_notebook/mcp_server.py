@@ -3,16 +3,21 @@
 Designed for Google Antigravity 2, VS Code (GitHub Copilot / Cline / Roo Code / Continue),
 Cursor, Claude Code, and any MCP-compatible agent harness.
 
-Unifies two complementary engines under a single Dual-Engine architecture:
-1. Engine 1 (`GcpNotebookEnterpriseClient`): Official Google Cloud `v1alpha` Discovery Engine
-   Notebooks REST API + optional Enterprise `servingConfigs:answer` Grounded Q&A.
-2. Engine 2 (`NotebookRpcBridge`): `notebooklm-py` RPC bridge for consumer & enterprise
-   grounded Q&A, passage search, autonomous Fast/Deep Research, Studio artifacts, and full CRUD fallback.
+Unifies three complementary engines under a Tri-Engine Official-First architecture:
+1a. Engine 1a (`GoogleNotebookV1Client`): Official Google Gemini Notebook API v1
+    (`notebook.googleapis.com/v1`) for personal Google Accounts (CRUD, rename,
+    text/web/YouTube sources, and chunked resumable UploadSource).
+1b. Engine 1b (`GcpNotebookEnterpriseClient`): Official Google Cloud `v1alpha` Discovery Engine
+    Notebooks REST API + optional Enterprise `servingConfigs:answer` Grounded Q&A.
+2.  Engine 2 (`NotebookRpcBridge`): Complementary `notebooklm-py` RPC bridge for
+    grounded Q&A, passage search, autonomous Fast/Deep Research, Studio artifacts,
+    notes, and consumer delete/share/Drive operations not yet in the official API.
 """
 
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 from typing import Any
 
@@ -27,9 +32,23 @@ from agy_gemini_notebook.config import (
     extract_and_validate_resource_id,
     load_workspace_binding,
     save_workspace_binding,
+    validate_gcp_project_id,
     validate_workspace_file_path,
 )
 from agy_gemini_notebook.engines.gcp_enterprise_rest import GcpNotebookEnterpriseClient
+from agy_gemini_notebook.engines.google_notebook_v1 import (
+    GoogleNotebookV1Error,
+    UnsupportedOfficialOperationError,
+    official_api_login,
+)
+from agy_gemini_notebook.engines.router import (
+    COMPLIANCE_BY_ENGINE,
+    EngineBundle,
+    OperationCapability,
+    describe_routing_mode,
+    official_api_limitation_response,
+    resolve_engine_for_capability,
+)
 from agy_gemini_notebook.engines.rpc_bridge import (
     COMPLIANCE_NOTICE,
     NotebookAuthRequiredError,
@@ -40,10 +59,9 @@ mcp = FastMCP(
     "gemini_notebook_mcp",
     instructions=(
         "Connect Antigravity 2, VS Code, and agentic coding workspaces to Gemini Notebooks "
-        "(NotebookLM & NotebookLM Enterprise). Allows invoking notebooks for grounded Q&A, "
-        "searching passages, creating notebooks, syncing local files, launching Fast & Deep "
-        "Research across Web/Drive, generating Studio artifacts (Audio Overviews, Study Guides, "
-        "Mind Maps, Quizzes, Slide Decks), and managing persistent notes."
+        "(NotebookLM & NotebookLM Enterprise). Prioritizes official Google APIs (`notebook.googleapis.com/v1` "
+        "and Google Cloud `v1alpha`) and complements them with grounded Q&A, passage search, "
+        "Fast & Deep Research across Web/Drive, Studio artifacts, and persistent notes."
     ),
 )
 
@@ -57,16 +75,52 @@ def _auth_error_response(exc: Exception, engine: str = "rpc_bridge") -> dict[str
         "status": "auth_required",
         "authenticated": False,
         "engine": engine,
+        "compliance_status": COMPLIANCE_BY_ENGINE.get(engine, "unofficial_rpc_grey_area"),
         "error": str(exc),
         "remediation": (
-            "Call the `notebook_login` MCP tool (which imports your active session from your "
-            "installed browser via `--browser-cookies` without Playwright sign-in automation), "
-            "run `agy-gemini-notebook login` in your terminal, or set `GCP_PROJECT_NUMBER` "
-            "with `gcloud auth login` for 100% official Google Cloud Enterprise REST."
+            "Prefer official auth: run `notebook_login(official_api=True, project_id='...')` for "
+            "personal Google Accounts (`notebook.googleapis.com/v1`), or set `GCP_PROJECT_NUMBER` "
+            "with `gcloud auth login` for Enterprise. To enable Q&A, Deep Research, and Studio, "
+            "connect Engine 2 via `notebook_login(browser_cookies='auto')`."
         ),
         "compliance_notice": COMPLIANCE_NOTICE,
         "sidecar_link": SIDECAR_URI,
     }
+
+
+def _v1_error_response(exc: GoogleNotebookV1Error) -> dict[str, Any]:
+    """Return a structured, non-crashing MCP response for `GoogleNotebookV1Error`."""
+    if exc.code == "auth_required":
+        resp = _auth_error_response(exc, engine="google_notebook_v1")
+        if exc.remediation:
+            resp["remediation"] = exc.remediation
+        return resp
+    return {
+        "status": "official_api_error",
+        "code": exc.code,
+        "http_status": exc.status_code,
+        "engine": "google_notebook_v1",
+        "compliance_status": "official_google_api_preview",
+        "error": str(exc),
+        "remediation": exc.remediation,
+        "sidecar_link": SIDECAR_URI,
+    }
+
+
+def _limitation_if_blocked(
+    selected_engine: str,
+    capability: OperationCapability,
+    bundle: EngineBundle,
+) -> dict[str, Any] | None:
+    """Return an `official_api_limitation` payload when official-only constraints block fallback."""
+    if selected_engine in ("strict_official_blocked", "official_v1_unsupported"):
+        res = official_api_limitation_response(
+            capability,
+            strict_official_only=bundle.strict_official_only,
+        )
+        res["sidecar_link"] = SIDECAR_URI
+        return res
+    return None
 
 
 def _extract_notebook_id(raw_id: str) -> str:
@@ -97,31 +151,13 @@ def _select_engine(
     engine: str = "auto",
     workspace_dir: str | None = None,
 ) -> tuple[str, GcpNotebookEnterpriseClient, NotebookRpcBridge]:
-    """Determine which engine ('gcp_enterprise_rest' or 'rpc_bridge') to use for Dual-Engine tools."""
-    binding = load_workspace_binding(workspace_dir)
-    client = GcpNotebookEnterpriseClient(
-        project_number=binding.gcp_project_number if binding and binding.gcp_project_number else None,
-        location=binding.gcp_location if binding and binding.gcp_location else None,
-        endpoint_location=(
-            binding.gcp_endpoint_location if binding and binding.gcp_endpoint_location else None
-        ),
-        engine_id=binding.gcp_engine_id if binding and binding.gcp_engine_id else None,
+    """Determine the primary engine for general operations (backward-compatible helper)."""
+    selected, bundle = resolve_engine_for_capability(
+        OperationCapability.LIST_NOTEBOOKS,
+        engine=engine,
+        workspace_dir=workspace_dir,
     )
-    bridge = NotebookRpcBridge()
-
-    pref = (engine or "auto").lower().strip()
-    if pref == "auto" and binding and binding.engine and binding.engine != "auto":
-        pref = binding.engine.lower().strip()
-
-    if pref in ("gcp_rest", "gcp_enterprise_rest", "gcp", "rest"):
-        return "gcp_enterprise_rest", client, bridge
-    if pref in ("rpc_bridge", "rpc", "notebooklm"):
-        return "rpc_bridge", client, bridge
-
-    # Auto mode: use GCP Enterprise REST when project_number is configured, else RPC bridge
-    if client.project_number:
-        return "gcp_enterprise_rest", client, bridge
-    return "rpc_bridge", client, bridge
+    return selected, bundle.enterprise, bundle.rpc
 
 
 async def _resolve_notebook_target_async(
@@ -170,23 +206,30 @@ async def _resolve_notebook_target_async(
 
 @mcp.tool()
 async def notebook_status(workspace_dir: str | None = None) -> dict[str, Any]:
-    """Check current workspace Gemini Notebook binding and authentication status for both engines."""
+    """Check workspace Gemini Notebook binding and authentication status across all three engines."""
     info = describe_environment(workspace_dir)
-    bridge = NotebookRpcBridge()
-    resolved_storage = bridge.resolve_storage_path()
-    has_session = bridge.has_saved_session()
+    _, bundle = resolve_engine_for_capability(
+        OperationCapability.LIST_NOTEBOOKS,
+        engine="auto",
+        workspace_dir=workspace_dir,
+    )
+    resolved_storage = bundle.rpc.resolve_storage_path()
+    has_session = bundle.rpc.has_saved_session()
     info["rpc_bridge"] = {
-        "notebooklm_py_installed": bridge.is_available(),
+        "notebooklm_py_installed": bundle.rpc.is_available(),
         "has_saved_session": has_session,
-        "profile": bridge.profile or "default",
+        "profile": bundle.rpc.profile or "default",
         "storage_path": str(resolved_storage) if resolved_storage else None,
         "compliance_status": "unofficial_rpc_grey_area",
     }
+    v1_info = info.get("google_notebook_v1") or {}
     gcp_info = info.get("gcp_enterprise_rest") or {}
-    gcp_info["compliance_status"] = "official_google_cloud_api"
-    info["setup_ready"] = bool(
-        has_session or (gcp_info.get("configured") and gcp_info.get("gcloud_authenticated"))
-    )
+    v1_ready = bool(v1_info.get("configured") and v1_info.get("adc_authenticated"))
+    gcp_ready = bool(gcp_info.get("configured") and gcp_info.get("gcloud_authenticated"))
+
+    info["routing_mode"] = describe_routing_mode(bundle)
+    info["strict_official_only"] = bundle.strict_official_only
+    info["setup_ready"] = bool(v1_ready or gcp_ready or (has_session and not bundle.strict_official_only))
     info["compliance_notice"] = COMPLIANCE_NOTICE
     info["sidecar_link"] = SIDECAR_URI
     return info
@@ -197,6 +240,9 @@ async def notebook_login(
     browser_cookies: str | None = "auto",
     account: str | None = None,
     gcloud: bool = False,
+    official_api: bool = False,
+    project_id: str | None = None,
+    no_launch_browser: bool = False,
     open_system_browser: bool = False,
     browser: str = "auto",
     timeout: int = 300,
@@ -204,14 +250,22 @@ async def notebook_login(
 ) -> dict[str, Any]:
     """Connect your Gemini Notebook session without Playwright sign-in automation on `accounts.google.com`.
 
+    - `official_api=True`: Authenticates Google Cloud Application Default Credentials (ADC) with the
+      official `notebook` OAuth scope for `notebook.googleapis.com/v1` (Engine 1a — 100% official
+      for personal Google Accounts; optionally enables `notebook.googleapis.com` on `project_id`).
+    - `gcloud=True`: Runs official `gcloud auth login` OAuth 2.0 flow for Google Cloud Discovery
+      Engine `v1alpha` (Engine 1b — 100% official Enterprise API).
     - Default (`browser_cookies='auto'` or `'chrome'`, `'brave'`, `'firefox'`, `'edge'`, `'chromium'`):
       Imports your already-signed-in `notebooklm.google.com` session directly from your installed
-      browser in ~1 second (Engine 2 — unofficial community RPC bridge).
-    - `gcloud=True`: Runs official `gcloud auth login` OAuth 2.0 flow for Google Cloud Discovery
-      Engine `v1alpha` (Engine 1 — 100% official Google Cloud API).
-    - `open_system_browser=True`: Opens `https://notebooklm.google.com/` in your genuine OS default
-      browser so you can verify you are signed in before connecting.
+      browser in ~1 second (Engine 2 — complementary RPC bridge for Q&A, Deep Research, Studio).
+    - `open_system_browser=True`: Opens `https://notebooklm.google.com/` in your genuine OS browser.
     """
+    if official_api:
+        return await official_api_login(
+            project_id=project_id,
+            no_launch_browser=no_launch_browser,
+        )
+
     bridge = NotebookRpcBridge()
     sig_kwargs: dict[str, Any] = {
         "browser": browser,
@@ -220,8 +274,6 @@ async def notebook_login(
         "account": account,
         "fresh": fresh,
     }
-    import inspect
-
     params = inspect.signature(bridge.login).parameters
     if "gcloud" in params:
         sig_kwargs["gcloud"] = gcloud
@@ -237,13 +289,16 @@ async def notebook_attach(
     active_source_ids: list[str] | None = None,
     alias: str | None = None,
     engine: str = "auto",
+    gcp_project_id: str | None = None,
     gcp_project_number: str | None = None,
+    strict_official_only: bool | None = None,
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
     """Attach a Gemini Notebook to the active workspace (`.agents/notebook.json`).
 
     Supports optional `alias` so multiple notebooks can be registered and invoked by short name
-    (e.g. `alias="architecture"` or `alias="research"`).
+    (e.g. `alias="architecture"` or `alias="research"`), as well as `gcp_project_id` and
+    `strict_official_only` for Official-First routing.
     """
     existing = load_workspace_binding(workspace_dir)
     aliases = dict(existing.aliases) if existing and existing.aliases else {}
@@ -251,12 +306,23 @@ async def notebook_attach(
     if alias:
         aliases[alias.strip()] = clean_id
 
+    resolved_project_id = validate_gcp_project_id(
+        gcp_project_id if gcp_project_id is not None else (existing.gcp_project_id if existing else None)
+    )
+    resolved_strict = (
+        bool(strict_official_only)
+        if strict_official_only is not None
+        else (existing.strict_official_only if existing else False)
+    )
+
     binding = WorkspaceNotebookBinding(
         notebook_id=clean_id,
         title=title or (existing.title if existing and existing.notebook_id == clean_id else None),
         engine=engine if engine != "auto" else (existing.engine if existing else "auto"),
         active_source_ids=active_source_ids if active_source_ids is not None else [],
         aliases=aliases,
+        gcp_project_id=resolved_project_id,
+        strict_official_only=resolved_strict,
         gcp_project_number=gcp_project_number
         or (existing.gcp_project_number if existing else None),
     )
@@ -304,7 +370,7 @@ async def notebook_invoke(
             engine=engine,
             workspace_dir=workspace_dir,
         )
-        if details.get("status") == "auth_required":
+        if details.get("status") in ("auth_required", "official_api_error", "official_api_limitation"):
             return details
         result["notebook"] = details
     if question:
@@ -314,14 +380,14 @@ async def notebook_invoke(
             engine=engine,
             workspace_dir=workspace_dir,
         )
-        if qa.get("status") == "auth_required":
+        if qa.get("status") in ("auth_required", "official_api_error"):
             return qa
         result["query_result"] = qa
     return result
 
 
 # =============================================================================
-# 2. Dual-Engine Notebook CRUD & Sharing Tools
+# 2. Tri-Engine Notebook CRUD & Sharing Tools
 # =============================================================================
 
 
@@ -332,15 +398,24 @@ async def notebook_list(
     engine: str = "auto",
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
-    """List Gemini Notebooks via official GCP v1alpha REST API or RPC bridge, with optional title filter."""
-    selected_engine, client, bridge = _select_engine(engine, workspace_dir)
+    """List Gemini Notebooks via Official API v1, GCP Enterprise v1alpha, or RPC bridge."""
+    selected_engine, bundle = resolve_engine_for_capability(
+        OperationCapability.LIST_NOTEBOOKS,
+        engine=engine,
+        workspace_dir=workspace_dir,
+    )
+    if blocked := _limitation_if_blocked(selected_engine, OperationCapability.LIST_NOTEBOOKS, bundle):
+        return blocked
+
     try:
         if selected_engine == "gcp_enterprise_rest":
-            notebooks = await client.list_recently_viewed(page_size=page_size)
-            used_engine = "gcp_enterprise_rest"
+            notebooks = await bundle.enterprise.list_recently_viewed(page_size=page_size)
+        elif selected_engine == "google_notebook_v1":
+            notebooks = await bundle.consumer_v1.list_notebooks(page_size=page_size)
         else:
-            notebooks = await bridge.list_notebooks()
-            used_engine = "rpc_bridge"
+            notebooks = await bundle.rpc.list_notebooks()
+    except GoogleNotebookV1Error as exc:
+        return _v1_error_response(exc)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, selected_engine)
 
@@ -351,7 +426,8 @@ async def notebook_list(
         ]
 
     return {
-        "engine": used_engine,
+        "engine": selected_engine,
+        "compliance_status": COMPLIANCE_BY_ENGINE.get(selected_engine, "unofficial_rpc_grey_area"),
         "count": len(notebooks[:page_size]),
         "notebooks": notebooks[:page_size],
     }
@@ -363,15 +439,29 @@ async def notebook_get(
     engine: str = "auto",
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Get metadata, AI summary, and list of sources for a Gemini Notebook (Dual-Engine)."""
+    """Get metadata, AI summary, and list of sources for a Gemini Notebook (Tri-Engine)."""
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
-    selected_engine, client, bridge = _select_engine(engine, workspace_dir)
+    selected_engine, bundle = resolve_engine_for_capability(
+        OperationCapability.GET_NOTEBOOK,
+        engine=engine,
+        workspace_dir=workspace_dir,
+    )
+    if blocked := _limitation_if_blocked(selected_engine, OperationCapability.GET_NOTEBOOK, bundle):
+        return blocked
+
     try:
         if selected_engine == "gcp_enterprise_rest":
-            data = await client.get_notebook(target_id)
+            data = await bundle.enterprise.get_notebook(target_id)
             data.setdefault("engine", "gcp_enterprise_rest")
+            data.setdefault("compliance_status", "official_google_cloud_api")
             return data
-        return await bridge.get_notebook(target_id)
+        if selected_engine == "google_notebook_v1":
+            return await bundle.consumer_v1.get_notebook(target_id)
+        res = await bundle.rpc.get_notebook(target_id)
+        res.setdefault("compliance_status", "unofficial_rpc_grey_area")
+        return res
+    except GoogleNotebookV1Error as exc:
+        return _v1_error_response(exc)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, selected_engine)
 
@@ -385,14 +475,27 @@ async def notebook_create(
     engine: str = "auto",
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Create a new Gemini Notebook via GCP v1alpha REST API or RPC bridge and optionally attach it."""
-    selected_engine, client, bridge = _select_engine(engine, workspace_dir)
+    """Create a new Gemini Notebook via Official API v1, GCP v1alpha, or RPC bridge and optionally attach it."""
+    selected_engine, bundle = resolve_engine_for_capability(
+        OperationCapability.CREATE_NOTEBOOK,
+        engine=engine,
+        workspace_dir=workspace_dir,
+    )
+    if blocked := _limitation_if_blocked(selected_engine, OperationCapability.CREATE_NOTEBOOK, bundle):
+        return blocked
+
     try:
         if selected_engine == "gcp_enterprise_rest":
-            created = await client.create_notebook(title=title)
+            created = await bundle.enterprise.create_notebook(title=title)
             created.setdefault("engine", "gcp_enterprise_rest")
+            created.setdefault("compliance_status", "official_google_cloud_api")
+        elif selected_engine == "google_notebook_v1":
+            created = await bundle.consumer_v1.create_notebook(title=title)
         else:
-            created = await bridge.create_notebook(title=title, emoji=emoji)
+            created = await bundle.rpc.create_notebook(title=title, emoji=emoji)
+            created.setdefault("compliance_status", "unofficial_rpc_grey_area")
+    except GoogleNotebookV1Error as exc:
+        return _v1_error_response(exc)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, selected_engine)
 
@@ -406,9 +509,11 @@ async def notebook_create(
             WorkspaceNotebookBinding(
                 notebook_id=notebook_id,
                 title=title,
-                engine=selected_engine if engine != "auto" else "auto",
+                engine=selected_engine if engine != "auto" else (existing.engine if existing else "auto"),
                 aliases=aliases,
-                gcp_project_number=client.project_number,
+                gcp_project_id=bundle.consumer_v1.project_id or (existing.gcp_project_id if existing else None),
+                strict_official_only=bundle.strict_official_only,
+                gcp_project_number=bundle.enterprise.project_number,
             ),
             workspace_dir=workspace_dir,
         )
@@ -425,12 +530,26 @@ async def notebook_delete(
 ) -> dict[str, Any]:
     """Delete one or more Gemini Notebooks via GCP v1alpha `batchDelete` or RPC bridge."""
     clean_ids = [_extract_notebook_id(nid) for nid in notebook_ids]
-    selected_engine, client, bridge = _select_engine(engine, workspace_dir)
+    selected_engine, bundle = resolve_engine_for_capability(
+        OperationCapability.DELETE_NOTEBOOK,
+        engine=engine,
+        workspace_dir=workspace_dir,
+    )
+    if blocked := _limitation_if_blocked(selected_engine, OperationCapability.DELETE_NOTEBOOK, bundle):
+        return blocked
+
     try:
         if selected_engine == "gcp_enterprise_rest":
-            res = await client.batch_delete_notebooks(clean_ids)
-            return {"engine": "gcp_enterprise_rest", "deleted": clean_ids, "result": res}
-        return await bridge.delete_notebooks(clean_ids)
+            res = await bundle.enterprise.batch_delete_notebooks(clean_ids)
+            return {
+                "engine": "gcp_enterprise_rest",
+                "compliance_status": "official_google_cloud_api",
+                "deleted": clean_ids,
+                "result": res,
+            }
+        res = await bundle.rpc.delete_notebooks(clean_ids)
+        res.setdefault("compliance_status", "unofficial_rpc_grey_area")
+        return res
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, selected_engine)
 
@@ -439,15 +558,29 @@ async def notebook_delete(
 async def notebook_rename(
     new_title: str,
     notebook_id: str | None = None,
+    engine: str = "auto",
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Rename a Gemini Notebook via the RPC bridge and update `.agents/notebook.json` if attached."""
+    """Rename a Gemini Notebook via Official API v1 (`PATCH`) or RPC bridge and update `.agents/notebook.json`."""
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
-    bridge = NotebookRpcBridge()
+    selected_engine, bundle = resolve_engine_for_capability(
+        OperationCapability.RENAME_NOTEBOOK,
+        engine=engine,
+        workspace_dir=workspace_dir,
+    )
+    if blocked := _limitation_if_blocked(selected_engine, OperationCapability.RENAME_NOTEBOOK, bundle):
+        return blocked
+
     try:
-        res = await bridge.rename_notebook(target_id, new_title)
+        if selected_engine == "google_notebook_v1":
+            res = await bundle.consumer_v1.rename_notebook(target_id, new_title)
+        else:
+            res = await bundle.rpc.rename_notebook(target_id, new_title)
+            res.setdefault("compliance_status", "unofficial_rpc_grey_area")
+    except GoogleNotebookV1Error as exc:
+        return _v1_error_response(exc)
     except NotebookAuthRequiredError as exc:
-        return _auth_error_response(exc, "rpc_bridge")
+        return _auth_error_response(exc, selected_engine)
 
     binding = load_workspace_binding(workspace_dir)
     if binding and binding.notebook_id == target_id:
@@ -468,26 +601,47 @@ async def notebook_share(
 ) -> dict[str, Any]:
     """Share a Gemini Notebook with an email (GCP Enterprise IAM) or toggle public link sharing (RPC)."""
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
-    selected_engine, client, bridge = _select_engine(engine, workspace_dir)
+    cap = (
+        OperationCapability.SHARE_NOTEBOOK_EMAIL
+        if email
+        else OperationCapability.SHARE_NOTEBOOK_PUBLIC
+    )
+    selected_engine, bundle = resolve_engine_for_capability(
+        cap,
+        engine=engine,
+        workspace_dir=workspace_dir,
+    )
+    if blocked := _limitation_if_blocked(selected_engine, cap, bundle):
+        return blocked
+
     try:
         if selected_engine == "gcp_enterprise_rest" and email:
-            res = await client.share_notebook(
+            res = await bundle.enterprise.share_notebook(
                 notebook_id=target_id,
                 email=email,
                 role=role,
                 notify_via_email=notify_via_email,
             )
-            return {"engine": "gcp_enterprise_rest", "notebookId": target_id, "result": res}
-        return await bridge.share_notebook(
+            return {
+                "engine": "gcp_enterprise_rest",
+                "compliance_status": "official_google_cloud_api",
+                "notebookId": target_id,
+                "result": res,
+            }
+        if bundle.strict_official_only:
+            return official_api_limitation_response(cap, strict_official_only=True)
+        res = await bundle.rpc.share_notebook(
             notebook_id=target_id,
             public=True if public is None else public,
         )
+        res.setdefault("compliance_status", "unofficial_rpc_grey_area")
+        return res
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, selected_engine)
 
 
 # =============================================================================
-# 3. Dual-Engine Source Ingestion, Sync & Passage Search Tools
+# 3. Tri-Engine Source Ingestion, Sync & Passage Search Tools
 # =============================================================================
 
 
@@ -501,30 +655,47 @@ async def notebook_sync_files(
 ) -> dict[str, Any]:
     """Upload local workspace files (.md, .pdf, .txt, .docx, .pptx, .xlsx, audio, images) to a Gemini Notebook."""
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
-    selected_engine, client, bridge = _select_engine(engine, workspace_dir)
+    selected_engine, bundle = resolve_engine_for_capability(
+        OperationCapability.UPLOAD_FILE_SOURCE,
+        engine=engine,
+        workspace_dir=workspace_dir,
+    )
+    if blocked := _limitation_if_blocked(selected_engine, OperationCapability.UPLOAD_FILE_SOURCE, bundle):
+        return blocked
+
     results: list[dict[str, Any]] = []
     try:
         for fpath in file_paths:
             validated_path = validate_workspace_file_path(fpath, workspace_dir=workspace_dir)
             if selected_engine == "gcp_enterprise_rest":
-                res = await client.upload_file_source(
+                res = await bundle.enterprise.upload_file_source(
                     notebook_id=target_id,
                     file_path=validated_path,
                     workspace_dir=workspace_dir,
                 )
+            elif selected_engine == "google_notebook_v1":
+                res = await bundle.consumer_v1.upload_file_source(
+                    notebook_id=target_id,
+                    file_path=validated_path,
+                    wait=wait,
+                    workspace_dir=workspace_dir,
+                )
             else:
-                res = await bridge.upload_file_source(
+                res = await bundle.rpc.upload_file_source(
                     notebook_id=target_id,
                     file_path=validated_path,
                     wait=wait,
                     workspace_dir=workspace_dir,
                 )
             results.append({"file": fpath, "result": res})
+    except GoogleNotebookV1Error as exc:
+        return _v1_error_response(exc)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, selected_engine)
 
     return {
         "engine": selected_engine,
+        "compliance_status": COMPLIANCE_BY_ENGINE.get(selected_engine, "unofficial_rpc_grey_area"),
         "notebook_id": target_id,
         "uploaded": results,
     }
@@ -541,20 +712,31 @@ async def notebook_add_source(
     engine: str = "auto",
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Add a text, web URL, YouTube video, or Google Drive document to a Gemini Notebook (Dual-Engine).
+    """Add a text, web URL, YouTube video, or Google Drive document to a Gemini Notebook (Tri-Engine).
 
     Args:
         source_type: One of 'text', 'web', 'youtube', or 'gdrive'.
         value: Raw text content, URL, YouTube URL, or Google Drive documentId.
         title: Display name for the source.
-        mime_type: Used only when `source_type == 'gdrive'`.
+        mime_type: Used for `gdrive` (or optional MIME override for `text`).
         notebook_id: Target notebook ID or workspace alias (defaults to workspace-attached notebook).
-        wait: When using RPC bridge, whether to wait for source indexing to complete.
-        engine: 'auto', 'gcp_rest', or 'rpc_bridge'.
+        wait: Wait for source processing/indexing to complete where supported.
+        engine: 'auto', 'google_notebook_v1' ('official'), 'gcp_rest', or 'rpc_bridge'.
         workspace_dir: Optional workspace directory override.
     """
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
-    selected_engine, client, bridge = _select_engine(engine, workspace_dir)
+    cap = (
+        OperationCapability.ADD_SOURCE_GDRIVE
+        if source_type == "gdrive"
+        else OperationCapability.ADD_SOURCE_STANDARD
+    )
+    selected_engine, bundle = resolve_engine_for_capability(
+        cap,
+        engine=engine,
+        workspace_dir=workspace_dir,
+    )
+    if blocked := _limitation_if_blocked(selected_engine, cap, bundle):
+        return blocked
 
     if selected_engine == "gcp_enterprise_rest":
         if source_type == "text":
@@ -578,15 +760,32 @@ async def notebook_add_source(
                 f"Unsupported source_type '{source_type}'. Expected 'text', 'web', 'youtube', or 'gdrive'."
             )
 
-        res = await client.batch_create_sources(
+        res = await bundle.enterprise.batch_create_sources(
             notebook_id=target_id,
             user_contents=[user_content],
         )
         res.setdefault("engine", "gcp_enterprise_rest")
+        res.setdefault("compliance_status", "official_google_cloud_api")
         return res
 
+    if selected_engine == "google_notebook_v1":
+        try:
+            text_mime = mime_type if mime_type != "application/vnd.google-apps.document" else None
+            return await bundle.consumer_v1.add_source(
+                notebook_id=target_id,
+                source_type=source_type,
+                value=value,
+                title=title,
+                mime_type=text_mime,
+                wait=wait,
+            )
+        except UnsupportedOfficialOperationError:
+            return official_api_limitation_response(cap, strict_official_only=bundle.strict_official_only)
+        except GoogleNotebookV1Error as exc:
+            return _v1_error_response(exc)
+
     try:
-        return await bridge.add_source(
+        res = await bundle.rpc.add_source(
             notebook_id=target_id,
             source_type=source_type,
             value=value,
@@ -594,6 +793,8 @@ async def notebook_add_source(
             mime_type=mime_type,
             wait=wait,
         )
+        res.setdefault("compliance_status", "unofficial_rpc_grey_area")
+        return res
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, "rpc_bridge")
 
@@ -605,19 +806,32 @@ async def notebook_delete_sources(
     engine: str = "auto",
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Delete one or more sources from a Gemini Notebook (Dual-Engine)."""
+    """Delete one or more sources from a Gemini Notebook (GCP Enterprise or RPC bridge)."""
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
-    selected_engine, client, bridge = _select_engine(engine, workspace_dir)
+    selected_engine, bundle = resolve_engine_for_capability(
+        OperationCapability.DELETE_SOURCES,
+        engine=engine,
+        workspace_dir=workspace_dir,
+    )
+    if blocked := _limitation_if_blocked(selected_engine, OperationCapability.DELETE_SOURCES, bundle):
+        return blocked
+
     try:
         if selected_engine == "gcp_enterprise_rest":
-            res = await client.batch_delete_sources(notebook_id=target_id, source_ids=source_ids)
+            res = await bundle.enterprise.batch_delete_sources(
+                notebook_id=target_id,
+                source_ids=source_ids,
+            )
             return {
                 "engine": "gcp_enterprise_rest",
+                "compliance_status": "official_google_cloud_api",
                 "notebookId": target_id,
                 "deletedSourceIds": source_ids,
                 "result": res,
             }
-        return await bridge.delete_sources(notebook_id=target_id, source_ids=source_ids)
+        res = await bundle.rpc.delete_sources(notebook_id=target_id, source_ids=source_ids)
+        res.setdefault("compliance_status", "unofficial_rpc_grey_area")
+        return res
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, selected_engine)
 
@@ -637,14 +851,23 @@ async def notebook_search_sources(
         if binding and binding.notebook_id == target_id and binding.active_source_ids:
             source_ids = binding.active_source_ids
 
-    bridge = NotebookRpcBridge()
+    selected_engine, bundle = resolve_engine_for_capability(
+        OperationCapability.SEARCH_SOURCES,
+        engine="auto",
+        workspace_dir=workspace_dir,
+    )
+    if blocked := _limitation_if_blocked(selected_engine, OperationCapability.SEARCH_SOURCES, bundle):
+        return blocked
+
     try:
-        return await bridge.search_sources(
+        res = await bundle.rpc.search_sources(
             notebook_id=target_id,
             query=query,
             source_ids=source_ids,
             limit=limit,
         )
+        res.setdefault("compliance_status", "unofficial_rpc_grey_area")
+        return res
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, "rpc_bridge")
 
@@ -658,13 +881,22 @@ async def notebook_get_source_text(
 ) -> dict[str, Any]:
     """Fetch the full indexed text (and optional AI summary/keywords guide) of a specific source."""
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
-    bridge = NotebookRpcBridge()
+    selected_engine, bundle = resolve_engine_for_capability(
+        OperationCapability.GET_SOURCE_TEXT,
+        engine="auto",
+        workspace_dir=workspace_dir,
+    )
+    if blocked := _limitation_if_blocked(selected_engine, OperationCapability.GET_SOURCE_TEXT, bundle):
+        return blocked
+
     try:
-        return await bridge.get_source_fulltext(
+        res = await bundle.rpc.get_source_fulltext(
             notebook_id=target_id,
             source_id=source_id,
             include_guide=include_guide,
         )
+        res.setdefault("compliance_status", "unofficial_rpc_grey_area")
+        return res
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, "rpc_bridge")
 
@@ -696,14 +928,24 @@ async def notebook_query(
     if source_ids is None and binding and binding.notebook_id == target_id and binding.active_source_ids:
         source_ids = binding.active_source_ids
 
-    _, client, bridge = _select_engine(engine, workspace_dir)
-    pref = (engine or "auto").lower().strip()
+    selected_engine, bundle = resolve_engine_for_capability(
+        OperationCapability.QUERY_NOTEBOOK,
+        engine=engine,
+        workspace_dir=workspace_dir,
+    )
+    if blocked := _limitation_if_blocked(selected_engine, OperationCapability.QUERY_NOTEBOOK, bundle):
+        return blocked
 
-    if pref in ("gcp_rest", "gcp_enterprise_rest") and client.engine_id:
-        return await client.query_enterprise(question=question, session_id=conversation_id)
+    if selected_engine == "gcp_enterprise_rest" and bundle.enterprise.engine_id:
+        res = await bundle.enterprise.query_enterprise(
+            question=question,
+            session_id=conversation_id,
+        )
+        res.setdefault("compliance_status", "official_google_cloud_api")
+        return res
 
     try:
-        res = await bridge.query_notebook(
+        res = await bundle.rpc.query_notebook(
             notebook_id=target_id,
             question=question,
             source_ids=source_ids,
@@ -712,12 +954,23 @@ async def notebook_query(
             note_title=note_title,
         )
     except NotebookAuthRequiredError as exc:
-        if client.project_number and client.engine_id:
-            return await client.query_enterprise(question=question, session_id=conversation_id)
+        if bundle.enterprise.project_number and bundle.enterprise.engine_id:
+            return await bundle.enterprise.query_enterprise(
+                question=question,
+                session_id=conversation_id,
+            )
         return _auth_error_response(exc, "rpc_bridge")
 
-    if res.get("status") == "rpc_unavailable" and client.project_number and client.engine_id:
-        return await client.query_enterprise(question=question, session_id=conversation_id)
+    if (
+        res.get("status") == "rpc_unavailable"
+        and bundle.enterprise.project_number
+        and bundle.enterprise.engine_id
+    ):
+        return await bundle.enterprise.query_enterprise(
+            question=question,
+            session_id=conversation_id,
+        )
+    res.setdefault("compliance_status", "unofficial_rpc_grey_area")
     return res
 
 
@@ -751,16 +1004,23 @@ async def notebook_research(
     - When `wait=True` and `import_sources=True`, discovered sources are automatically imported
       into the notebook so you can immediately query or generate artifacts from them.
     """
-    bridge = NotebookRpcBridge()
+    selected_engine, bundle = resolve_engine_for_capability(
+        OperationCapability.RESEARCH,
+        engine="auto",
+        workspace_dir=workspace_dir,
+    )
+    if blocked := _limitation_if_blocked(selected_engine, OperationCapability.RESEARCH, bundle):
+        return blocked
+
     created_notebook: dict[str, Any] | None = None
     if create_notebook_title:
         created_notebook = await notebook_create(
             title=create_notebook_title,
             attach_to_workspace=True,
-            engine="rpc_bridge",
+            engine="auto",
             workspace_dir=workspace_dir,
         )
-        if created_notebook.get("status") == "auth_required":
+        if created_notebook.get("status") in ("auth_required", "official_api_error"):
             return created_notebook
         target_id = str(
             created_notebook.get("notebookId")
@@ -770,7 +1030,7 @@ async def notebook_research(
         target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
 
     try:
-        res = await bridge.run_research(
+        res = await bundle.rpc.run_research(
             notebook_id=target_id,
             query=query,
             mode=mode,
@@ -786,6 +1046,7 @@ async def notebook_research(
 
     if created_notebook:
         res["created_notebook"] = created_notebook
+    res.setdefault("compliance_status", "unofficial_rpc_grey_area")
     return res
 
 
@@ -805,15 +1066,24 @@ async def notebook_research_status(
 ) -> dict[str, Any]:
     """Check status, wait for completion, import sources from, or cancel a Fast/Deep Research run."""
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
+    selected_engine, bundle = resolve_engine_for_capability(
+        OperationCapability.RESEARCH,
+        engine="auto",
+        workspace_dir=workspace_dir,
+    )
+    if blocked := _limitation_if_blocked(selected_engine, OperationCapability.RESEARCH, bundle):
+        return blocked
+
     effective_task_id = poll_task_id or report_id or task_id
-    bridge = NotebookRpcBridge()
     try:
         if cancel:
             if not effective_task_id:
                 raise ValueError("`task_id` (or `report_id` / `poll_task_id`) is required when `cancel=True`.")
-            return await bridge.cancel_research(notebook_id=target_id, task_id=effective_task_id)
+            res = await bundle.rpc.cancel_research(notebook_id=target_id, task_id=effective_task_id)
+            res.setdefault("compliance_status", "unofficial_rpc_grey_area")
+            return res
 
-        return await bridge.poll_research(
+        res = await bundle.rpc.poll_research(
             notebook_id=target_id,
             task_id=effective_task_id,
             wait=wait,
@@ -822,12 +1092,14 @@ async def notebook_research_status(
             cited_only=cited_only,
             allow_duplicate=allow_duplicate,
         )
+        res.setdefault("compliance_status", "unofficial_rpc_grey_area")
+        return res
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, "rpc_bridge")
 
 
 # =============================================================================
-# 6. Dual-Engine Audio Overview, Studio Artifacts & Persistent Notes
+# 6. Tri-Engine Audio Overview, Studio Artifacts & Persistent Notes
 # =============================================================================
 
 
@@ -845,19 +1117,27 @@ async def notebook_create_audio(
 ) -> dict[str, Any]:
     """Generate an Audio Overview podcast on the notebook via GCP v1alpha REST or RPC bridge."""
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
-    selected_engine, client, bridge = _select_engine(engine, workspace_dir)
+    selected_engine, bundle = resolve_engine_for_capability(
+        OperationCapability.CREATE_AUDIO,
+        engine=engine,
+        workspace_dir=workspace_dir,
+    )
+    if blocked := _limitation_if_blocked(selected_engine, OperationCapability.CREATE_AUDIO, bundle):
+        return blocked
+
     try:
         if selected_engine == "gcp_enterprise_rest":
-            res = await client.create_audio_overview(
+            res = await bundle.enterprise.create_audio_overview(
                 notebook_id=target_id,
                 episode_focus=episode_focus,
                 language_code=language_code,
                 source_ids=source_ids,
             )
             res.setdefault("engine", "gcp_enterprise_rest")
+            res.setdefault("compliance_status", "official_google_cloud_api")
             return res
 
-        return await bridge.create_audio_overview(
+        res = await bundle.rpc.create_audio_overview(
             notebook_id=target_id,
             episode_focus=episode_focus,
             language_code=language_code,
@@ -866,6 +1146,8 @@ async def notebook_create_audio(
             audio_length=audio_length,
             wait=wait,
         )
+        res.setdefault("compliance_status", "unofficial_rpc_grey_area")
+        return res
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, selected_engine)
 
@@ -884,9 +1166,16 @@ async def notebook_generate_artifact(
 ) -> dict[str, Any]:
     """Generate a NotebookLM Studio Artifact (`report`, `study_guide`, `briefing_doc`, `blog_post`, `mind_map`, `quiz`, `flashcards`, `slide_deck`, `data_table`, `infographic`, `video`, `audio`)."""
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
-    bridge = NotebookRpcBridge()
+    selected_engine, bundle = resolve_engine_for_capability(
+        OperationCapability.GENERATE_ARTIFACT,
+        engine="auto",
+        workspace_dir=workspace_dir,
+    )
+    if blocked := _limitation_if_blocked(selected_engine, OperationCapability.GENERATE_ARTIFACT, bundle):
+        return blocked
+
     try:
-        return await bridge.generate_artifact(
+        res = await bundle.rpc.generate_artifact(
             notebook_id=target_id,
             artifact_type=artifact_type,
             instructions=instructions,
@@ -896,6 +1185,8 @@ async def notebook_generate_artifact(
             wait=wait,
             timeout=timeout,
         )
+        res.setdefault("compliance_status", "unofficial_rpc_grey_area")
+        return res
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, "rpc_bridge")
 
@@ -911,15 +1202,24 @@ async def notebook_notes(
 ) -> dict[str, Any]:
     """Manage persistent notes inside a Gemini Notebook (`action`: 'list', 'get', 'create', 'update', 'delete')."""
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
-    bridge = NotebookRpcBridge()
+    selected_engine, bundle = resolve_engine_for_capability(
+        OperationCapability.MANAGE_NOTES,
+        engine="auto",
+        workspace_dir=workspace_dir,
+    )
+    if blocked := _limitation_if_blocked(selected_engine, OperationCapability.MANAGE_NOTES, bundle):
+        return blocked
+
     try:
-        return await bridge.manage_notes(
+        res = await bundle.rpc.manage_notes(
             notebook_id=target_id,
             action=action,
             title=title,
             content=content,
             note_id=note_id,
         )
+        res.setdefault("compliance_status", "unofficial_rpc_grey_area")
+        return res
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, "rpc_bridge")
 

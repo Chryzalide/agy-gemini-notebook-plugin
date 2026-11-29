@@ -1,1 +1,1 @@
-"""Engines for interacting with Gemini Notebooks (Official GCP v1alpha REST & RPC Bridge)."""
+"""Engines for interacting with Gemini Notebooks (Official Consumer v1, Official GCP v1alpha & RPC Bridge)."""

@@ -10,12 +10,12 @@ Use this skill whenever the user mentions **Gemini Notebook**, **NotebookLM**, *
 ## Available MCP Tools (`gemini_notebook_mcp`)
 
 ### 1. Invoke, Authenticate & Bind Workspace Notebooks
-- `notebook_status`: Check which notebook(s) are currently bound to the workspace (`.agents/notebook.json`) and check authentication status for both Engine 1 (`gcp_enterprise_rest`) and Engine 2 (`rpc_bridge`).
-- `notebook_login`: Connect your Gemini Notebook session without Playwright sign-in automation on `accounts.google.com`. By default (`browser_cookies="auto"` or `"chrome"`, `"brave"`, `"firefox"`, `"edge"`, `"chromium"`), imports your active `notebooklm.google.com` session from your installed browser in ~1 second (Engine 2 — unofficial community RPC bridge). Set `gcloud=True` to run official `gcloud auth login` OAuth 2.0 for Google Cloud Discovery Engine `v1alpha` (Engine 1 — 100% official Google Cloud API), or `open_system_browser=True` to open `https://notebooklm.google.com/` in your genuine OS browser.
+- `notebook_status`: Check which notebook(s) are bound to the workspace (`.agents/notebook.json`), `routing_mode`, `strict_official_only`, and auth readiness across Engine 1a (`google_notebook_v1`), Engine 1b (`gcp_enterprise_rest`), and Engine 2 (`rpc_bridge`).
+- `notebook_login`: Connect your Gemini Notebook session without Playwright sign-in automation on `accounts.google.com`. Set `official_api=True` (with optional `project_id`) for Google's official Consumer Gemini Notebook API v1 (`notebook.googleapis.com/v1`, ADC OAuth 2.0), `gcloud=True` for Google Cloud Enterprise `v1alpha`, or `browser_cookies="auto"` (`"chrome"`, `"brave"`, `"firefox"`, etc.) to import your existing `notebooklm.google.com` session for Engine 2 (Q&A, Deep Research, Studio).
 - `notebook_invoke`: High-level tool to invoke a notebook by ID, workspace alias (e.g. `"architecture"`, `"research"`), or fuzzy notebook title. Optionally pass `question` to immediately ask a grounded question and retrieve inline citations.
-- `notebook_attach`: Bind a `notebook_id` (and optional `alias` and `active_source_ids`) to the current workspace in `.agents/notebook.json`.
-- `notebook_list`: List available notebooks (with optional `query` title filter) via Google Cloud Discovery Engine `v1alpha` or RPC bridge.
-- `notebook_get`: Retrieve metadata, AI summary, suggested questions, and normalized `sources` for a notebook (Dual-Engine).
+- `notebook_attach`: Bind a `notebook_id` (and optional `alias`, `active_source_ids`, `gcp_project_id`, `strict_official_only`) to the current workspace in `.agents/notebook.json`.
+- `notebook_list`: List available notebooks via Official Consumer API v1, Google Cloud Discovery Engine `v1alpha`, or RPC bridge.
+- `notebook_get`: Retrieve metadata, AI summary, suggested questions, and normalized `sources` for a notebook (Tri-Engine Official-First).
 
 ### 2. Pilot Notebooks: Create, Manage & Share (Dual-Engine)
 - `notebook_create`: Create a new Gemini Notebook (via GCP `v1alpha` REST or RPC bridge) and optionally attach it to the workspace under an `alias`.
@@ -47,9 +47,10 @@ Use this skill whenever the user mentions **Gemini Notebook**, **NotebookLM**, *
 ### Workflow 0: First-Time Installation, Setup & Authentication
 When the user installs **Gemini Notebook by Chryzalide** or asks to set up / configure the plugin:
 1. **Check Environment Readiness**: Call `notebook_status` (or run `agy-gemini-notebook setup`).
-2. **Authenticate Engine (Compliance-Aware)**:
-   - **Engine 1 (100% Official Google Cloud API — `v1alpha` Discovery Engine)**: Set `GCP_PROJECT_NUMBER` and authenticate via `gcloud auth login` (or `notebook_login(gcloud=True)`). Fully compliant with Google Cloud & OAuth 2.0 policies.
-   - **Engine 2 (Unofficial Community RPC Bridge — `notebooklm.google.com` Grey Area)**: Call `notebook_login(browser_cookies="auto")` (or instruct the user to run `./scripts/setup.sh --login` / `.venv/bin/agy-gemini-notebook login` or click **"🔗 Connect Session from Browser"** in the Sidecar panel). This imports the user's existing local browser session in ~1 second without launching a Playwright browser on `accounts.google.com`. Remind the user that Engine 2 calls undocumented `notebooklm.google.com` web RPCs (Terms of Service grey area—use at their own discretion).
+2. **Authenticate Engine (Official-First & Compliance-Aware)**:
+   - **Engine 1a (Official Consumer API v1 — `notebook.googleapis.com/v1`)**: Set `GCP_PROJECT_ID` and run `notebook_login(official_api=True, project_id="...")` (or `agy-gemini-notebook login --official-api --project <PROJECT_ID>`). Handles CRUD, rename, standard sources, and chunked `UploadSource` up to 200 MiB for personal Google Accounts without browser cookies.
+   - **Engine 1b (Official Enterprise — `v1alpha` Discovery Engine)**: Set `GCP_PROJECT_NUMBER` and authenticate via `gcloud auth login` (or `notebook_login(gcloud=True)`) for Google Workspace / Enterprise accounts.
+   - **Engine 2 (Complementary RPC Bridge — `notebooklm.google.com` Grey Area)**: Call `notebook_login(browser_cookies="auto")` only when Q&A, Deep Research, full-text search, Studio artifacts, or consumer delete/share are needed (or set `NOTEBOOK_STRICT_OFFICIAL_ONLY=1` to disable Engine 2 completely). Remind the user that Engine 2 calls undocumented `notebooklm.google.com` web RPCs (Terms of Service grey area—use at their own discretion).
 3. **Bind or Create a Workspace Notebook**: Call `notebook_list` and `notebook_attach`, or `notebook_create(title="...", attach_to_workspace=True)`.
 4. **Open Sidecar UI**: Surface `[Gemini Notebook by Chryzalide](sidecar://gemini-notebook/notebook_context_panel/ui.html)` (note: after a fresh plugin install, remind the user to reload/restart Antigravity 2 once so the Sidecar server starts).
 

@@ -1,3 +1,3 @@
 """Antigravity 2 Plugin for Gemini Notebooks (NotebookLM & NotebookLM Enterprise)."""
 
-__version__ = "1.0.7"
+__version__ = "1.1.0"
