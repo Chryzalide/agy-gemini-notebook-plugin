@@ -1161,6 +1161,7 @@ async def notebook_generate_artifact(
     source_ids: list[str] | None = None,
     wait: bool = False,
     timeout: float = 300.0,
+    options: dict[str, Any] | None = None,
     notebook_id: str | None = None,
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
@@ -1175,16 +1176,133 @@ async def notebook_generate_artifact(
         return blocked
 
     try:
-        res = await bundle.rpc.generate_artifact(
-            notebook_id=target_id,
-            artifact_type=artifact_type,
-            instructions=instructions,
-            report_format=report_format,
-            language_code=language_code,
-            source_ids=source_ids,
-            wait=wait,
-            timeout=timeout,
+        gen_kwargs: dict[str, Any] = {
+            "notebook_id": target_id,
+            "artifact_type": artifact_type,
+            "instructions": instructions,
+            "report_format": report_format,
+            "language_code": language_code,
+            "source_ids": source_ids,
+            "wait": wait,
+            "timeout": timeout,
+        }
+        if options is not None:
+            gen_kwargs["options"] = options
+        res = await bundle.rpc.generate_artifact(**gen_kwargs)
+        res.setdefault("compliance_status", "unofficial_rpc_grey_area")
+        return res
+    except NotebookAuthRequiredError as exc:
+        return _auth_error_response(exc, "rpc_bridge")
+
+
+@mcp.tool()
+async def notebook_artifacts(
+    action: str = "list",
+    artifact_type: str | None = None,
+    artifact_id: str | None = None,
+    output_path: str | None = None,
+    output_format: str | None = None,
+    export_type: str = "docs",
+    title: str = "Export",
+    slide_index: int | None = None,
+    prompt: str = "",
+    wait: bool = False,
+    timeout: float = 300.0,
+    confirm: bool = False,
+    notebook_id: str | None = None,
+    workspace_dir: str | None = None,
+) -> dict[str, Any]:
+    """Manage Studio artifacts: `list`, `download` into workspace, `export` to Docs/Sheets, `revise_slide`, or `delete` (`confirm=True` required)."""
+    act = (action or "list").lower().strip().replace("-", "_")
+    cap_map = {
+        "list": OperationCapability.LIST_ARTIFACTS,
+        "download": OperationCapability.DOWNLOAD_ARTIFACT,
+        "export": OperationCapability.EXPORT_ARTIFACT,
+        "revise_slide": OperationCapability.REVISE_ARTIFACT,
+        "delete": OperationCapability.DELETE_ARTIFACT,
+    }
+    cap = cap_map.get(act)
+    if cap is None:
+        raise ValueError(
+            f"Unsupported artifact action '{action}'. Expected one of: "
+            "'list', 'download', 'export', 'revise_slide', 'delete'."
         )
+
+    target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
+    selected_engine, bundle = resolve_engine_for_capability(
+        cap,
+        engine="auto",
+        workspace_dir=workspace_dir,
+    )
+    if blocked := _limitation_if_blocked(selected_engine, cap, bundle):
+        return blocked
+
+    try:
+        if act == "list":
+            res = await bundle.rpc.list_artifacts(
+                notebook_id=target_id,
+                artifact_type=artifact_type,
+            )
+        elif act == "download":
+            if not artifact_type or not artifact_type.strip():
+                raise ValueError("`artifact_type` is required when `action == 'download'`.")
+            if not output_path or not output_path.strip():
+                raise ValueError("`output_path` is required when `action == 'download'`.")
+            res = await bundle.rpc.download_artifact(
+                notebook_id=target_id,
+                artifact_type=artifact_type,
+                output_path=output_path,
+                artifact_id=artifact_id,
+                output_format=output_format,
+                workspace_dir=workspace_dir,
+            )
+        elif act == "export":
+            if not artifact_id or not artifact_id.strip():
+                raise ValueError("`artifact_id` is required when `action == 'export'`.")
+            res = await bundle.rpc.export_artifact(
+                notebook_id=target_id,
+                artifact_id=artifact_id,
+                title=title,
+                export_type=export_type,
+            )
+        elif act == "revise_slide":
+            if not artifact_id or not artifact_id.strip():
+                raise ValueError("`artifact_id` is required when `action == 'revise_slide'`.")
+            if slide_index is None:
+                raise ValueError("`slide_index` (0-based) is required when `action == 'revise_slide'`.")
+            if not prompt or not prompt.strip():
+                raise ValueError("`prompt` is required when `action == 'revise_slide'`.")
+            res = await bundle.rpc.revise_slide(
+                notebook_id=target_id,
+                artifact_id=artifact_id,
+                slide_index=slide_index,
+                prompt=prompt,
+                wait=wait,
+                timeout=timeout,
+            )
+        else:
+            if not artifact_id or not artifact_id.strip():
+                raise ValueError("`artifact_id` is required when `action == 'delete'`.")
+            clean_aid = extract_and_validate_resource_id(artifact_id, "artifact_id")
+            if not confirm:
+                return {
+                    "status": "confirmation_required",
+                    "action": "delete_artifact",
+                    "notebook_id": target_id,
+                    "artifact_id": clean_aid,
+                    "message": (
+                        "Deleting a Studio artifact is permanent. "
+                        "Re-run with `confirm=True` to proceed."
+                    ),
+                    "engine": selected_engine,
+                    "compliance_status": COMPLIANCE_BY_ENGINE.get(
+                        selected_engine, "unofficial_rpc_grey_area"
+                    ),
+                }
+            res = await bundle.rpc.delete_artifact(
+                notebook_id=target_id,
+                artifact_id=clean_aid,
+            )
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
         return res
     except NotebookAuthRequiredError as exc:

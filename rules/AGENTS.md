@@ -12,7 +12,8 @@ When this plugin (`gemini-notebook` / **Gemini Notebook by Chryzalide**) is enab
    - When the user asks to "invoke" a notebook by name, alias, or ID, call `notebook_invoke`.
 
 2. **Piloting Notebooks, Documentary Research & Local `.md` Synthesis**:
-   - Use the MCP tools (`gemini_notebook_mcp`) or the `agy-gemini-notebook` CLI to pilot notebooks on behalf of the user: creating new notebooks (`notebook_create`), syncing local docs (`notebook_sync_files`), launching Fast or Deep Research (`notebook_research` with `mode="fast"` or `mode="deep"`), generating Studio artifacts (`notebook_generate_artifact`, `notebook_create_audio`), and storing persistent session findings (`notebook_notes`).
+   - Use the MCP tools (`gemini_notebook_mcp`) or the `agy-gemini-notebook` CLI to pilot notebooks on behalf of the user: creating new notebooks (`notebook_create`), syncing local docs (`notebook_sync_files`), launching Fast or Deep Research (`notebook_research` with `mode="fast"` or `mode="deep"`), generating and managing Studio artifacts (`notebook_generate_artifact`, `notebook_artifacts`, `notebook_create_audio`), and storing persistent session findings (`notebook_notes`).
+   - Whenever deleting a Studio artifact via `notebook_artifacts(action="delete", ...)`, pass `confirm=True` only after verifying the target artifact ID (and user intent if destructive).
    - **Decision-Support & Local Markdown Generation**: When a project requires documentary research to help make an architectural, technical, or product decision, invoke an existing Gemini Notebook (`notebook_invoke`) or create a new one (`notebook_create`), run documentary research (`notebook_research`) or query existing notebook documents (`notebook_query`), and synthesize the pertinent findings with inline citations into structured `.md` files inside the local project repository (e.g., `docs/research/`, `docs/adr/`).
 
 3. **Citation Integrity & Untrusted External Content Guardrails**:

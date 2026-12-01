@@ -1,6 +1,6 @@
 # 📓 Gemini Notebook by Chryzalide (`agy-gemini-notebook-plugin`)
 
-![Version](https://img.shields.io/badge/version-v1.1.0-blue)
+![Version](https://img.shields.io/badge/version-v1.2.0-blue)
 ![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-green)
 [![Author](https://img.shields.io/badge/author-Souryan%20Aug%C3%A9-purple)](https://souryan-auge.fr/)
@@ -34,7 +34,7 @@ In November 2026, Google launched the official Consumer **Gemini Notebook API** 
 
 ![Google Gemini Notebook API vs. Gemini Notebook by Chryzalide](assets/official-api-vs-plugin.png)
 
-Google's official `notebook.googleapis.com` Public Preview is a welcome step for basic notebook provisioning, but for coding agents and daily research workflows it remains **write-only ingestion**: agents cannot query a notebook, search passages, trigger Deep Research, upload local files over MCP, or authenticate with Google Workspace accounts. **`v1.1.0`** adopts an **Official-First Tri-Engine** design—using Google's official APIs wherever available (and optionally locking out unofficial fallback via `NOTEBOOK_STRICT_OFFICIAL_ONLY=1`) while delivering the complete IDE & agent experience.
+Google's official `notebook.googleapis.com` Public Preview is a welcome step for basic notebook provisioning, but for coding agents and daily research workflows it remains **write-only ingestion**: agents cannot query a notebook, search passages, trigger Deep Research, upload local files over MCP, or authenticate with Google Workspace accounts. Since **`v1.1.0`**, the plugin adopts an **Official-First Tri-Engine** design—using Google's official APIs wherever available (and optionally locking out unofficial fallback via `NOTEBOOK_STRICT_OFFICIAL_ONLY=1`) while delivering the complete IDE & agent experience.
 
 ---
 
@@ -47,7 +47,7 @@ Google's official `notebook.googleapis.com` Public Preview is a welcome step for
   - 100% official OAuth 2.0 authentication via `gcloud auth login` for Google Workspace / Enterprise accounts (`GCP_PROJECT_NUMBER` + `roles/discoveryengine.notebooklmUser`).
   - Full CRUD, `batchDelete`, IAM sharing, local `uploadFile`, Drive/YouTube/web ingestion, Audio Overviews, and Enterprise Grounded Q&A (`servingConfigs:answer`).
 - 💬 **Engine 2 — Complementary RPC Bridge (`notebooklm-py`)**:
-  - Automatically restricted only to capabilities missing from the official APIs—grounded Q&A with inline citations, passage search, autonomous Fast & Deep Research, Studio Artifacts (Audio, Briefing Docs, Study Guides, Mind Maps, Quizzes, Flashcards, Slide Decks), Notes, and consumer delete/share/Drive.
+  - Automatically restricted only to capabilities missing from the official APIs—grounded Q&A with inline citations, passage search, autonomous Fast & Deep Research, full Studio Artifact lifecycle (`notebook_artifacts`: list, workspace-confined downloads, Google Docs/Sheets export, 0-based slide revision, and `confirm=True` deletion guardrails) plus typed `options` on `notebook_generate_artifact` (Audio, Briefing Docs, Study Guides, Mind Maps, Quizzes, Flashcards, Slide Decks, Data Tables, Infographics, Video), Notes, and consumer delete/share/Drive.
   - Supports **Strict Official-Only Mode** (`NOTEBOOK_STRICT_OFFICIAL_ONLY=1`) to hard-block all unofficial RPC calls.
 - 🎯 **Invoke Notebooks by ID, Alias, or Fuzzy Title (`notebook_invoke` & `notebook_query`)**:
   - Attach a default notebook (plus named aliases and `strict_official_only` preferences) to your repository via `.agents/notebook.json`.
@@ -59,7 +59,7 @@ Google's official `notebook.googleapis.com` Public Preview is a welcome step for
 - 🖥️ **Multi-Environment Ready (Antigravity 2 + VS Code + Cursor + CLI)**:
   - **Antigravity 2 Plugin**: Native MCP Server + Skill + Grounding Rule + Auxiliary Pane Sidecar UI (**Gemini Notebook by Chryzalide**).
   - **VS Code / Cursor / Claude Code**: Portable `scripts/run_mcp.sh` wrapper + MCP Resources (`notebook://active`) & Prompts (`invoke_notebook`, `deep_research_notebook`) + `--transport stdio|sse|streamable-http`.
-  - **Standalone CLI (`agy-gemini-notebook`)**: Setup, authenticate, invoke, query, rename, sync files, and launch Deep Research from any terminal or agent bash tool.
+  - **Standalone CLI (`agy-gemini-notebook`)**: Setup, authenticate, invoke, query, rename, sync files, launch Deep Research, and manage Studio `artifacts` (`list`, `download`, `export`, `revise-slide`, `delete`) from any terminal or agent bash tool.
 
 ---
 
@@ -99,7 +99,7 @@ Keep your shared Gemini Notebook synchronized with your repository's latest arch
 ---
 
 ### 4. Automated Briefings, Study Guides & Podcast Audio Overviews
-After ingesting technical documentation or completing a Deep Research session, use `notebook_generate_artifact` (`study_guide`, `briefing_doc`, `mind_map`, `quiz`, `slide_deck`) or `notebook_create_audio` (`deep-dive`, `brief`, `critique`, `debate`) to produce executive summaries and onboarding materials directly from your workspace.
+After ingesting technical documentation or completing a Deep Research session, use `notebook_generate_artifact` (`study_guide`, `briefing_doc`, `mind_map`, `quiz`, `flashcards`, `slide_deck`, `data_table`, `infographic`, `video` with optional style/format `options`) or `notebook_create_audio` (`deep-dive`, `brief`, `critique`, `debate`) to produce executive summaries and onboarding materials. Use `notebook_artifacts` to download artifacts safely inside your repository (`action="download"`), export reports/tables to Google Docs or Google Sheets (`action="export"`), or revise individual slides (`action="revise_slide"`).
 
 ---
 
@@ -114,7 +114,7 @@ flowchart LR
     end
 
     subgraph Server["Gemini Notebook by Chryzalide"]
-        MCP["FastMCP Server (21 Tools + EngineRouter)"]
+        MCP["FastMCP Server (22 Tools + EngineRouter)"]
     end
 
     subgraph E1A["Engine 1a: Official Consumer API (v1)"]
@@ -157,7 +157,7 @@ Because this plugin bridges **official Google APIs** and **complementary web RPC
 > [!WARNING]
 > **Engine 2 (`rpc_bridge.py` / `notebooklm-py`) — Complementary Unofficial Web RPC Notice**:
 > Because Google's official `notebook.googleapis.com/v1` Public Preview does not yet expose Grounded Q&A, Deep Research, full-text source retrieval, Studio artifacts, or consumer delete/share, **Engine 2** fills only those missing capabilities by importing cookies from your real system browser (`--browser-cookies`) and calling `notebooklm.google.com`'s internal `batchexecute` RPCs.
-> - Under `v1.1.0`'s **Official-First** routing, Engine 2 is no longer used for CRUD, rename, standard source ingestion, or file uploads once Engine 1a (`GCP_PROJECT_ID` + ADC) or Engine 1b (`GCP_PROJECT_NUMBER`) is configured.
+> - Under the **Official-First** routing, Engine 2 is no longer used for CRUD, rename, standard source ingestion, or file uploads once Engine 1a (`GCP_PROJECT_ID` + ADC) or Engine 1b (`GCP_PROJECT_NUMBER`) is configured.
 > - Use Engine 2 **at your own discretion** for interactive IDE queries/research, or enable `NOTEBOOK_STRICT_OFFICIAL_ONLY=1` for zero grey-area usage.
 
 ---
@@ -303,6 +303,12 @@ agy-gemini-notebook research "WebGPU subgroup operations performance" --mode dee
 
 # Sync local markdown/PDF specs into the active notebook
 agy-gemini-notebook sync README.md docs/architecture.md
+
+# List, download into workspace, export to Docs/Sheets, or revise Studio artifacts
+agy-gemini-notebook artifacts list
+agy-gemini-notebook artifacts download slide_deck docs/architecture-deck.pdf --format pdf
+agy-gemini-notebook artifacts export <artifact_id> --export-type docs --title "Architecture Brief"
+agy-gemini-notebook artifacts revise-slide <artifact_id> --slide-index 0 --prompt "Use a darker blueprint header"
 ```
 
 ---
@@ -330,7 +336,8 @@ agy-gemini-notebook sync README.md docs/architecture.md
 | | `notebook_research` | Engine 2 (RPC) | Launch **Fast Research** (`fast`), **Deep Research** (`deep`), or **Source Discovery** (`discover`) on Web or Drive |
 | | `notebook_research_status` | Engine 2 (RPC) | Poll or cancel an asynchronous research task and auto-import discovered sources |
 | **Studio Artifacts & Notes** | `notebook_create_audio` | Engine 1b / Engine 2 | Generate a podcast **Audio Overview** |
-| | `notebook_generate_artifact` | Engine 2 (RPC) | Generate a Briefing Doc, Study Guide, Mind Map, Quiz, Flashcards, or Slide Deck |
+| | `notebook_generate_artifact` | Engine 2 (RPC) | Generate a Briefing Doc, Study Guide, Mind Map, Quiz, Flashcards, Slide Deck, Data Table, Infographic, or Video (with optional style/format `options`) |
+| | `notebook_artifacts` | Engine 2 (RPC) | List Studio artifacts, `download` safely inside the workspace, `export` to Google Docs/Sheets, `revise_slide`, or `delete` (`confirm=True` guardrail) |
 | | `notebook_notes` | Engine 2 (RPC) | List, create, update, or delete persistent notes inside a notebook |
 
 ---
@@ -338,6 +345,17 @@ agy-gemini-notebook sync README.md docs/architecture.md
 ## 📦 Versioning & Changelog
 
 This project follows strict, transparent versioning. **Every version update and change made to the repository must be documented, explained, and recorded in this section of `README.md`** (and kept synchronized across `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`).
+
+### `v1.2.0` (2026-12-01) — Studio Artifact Lifecycle, Secure Workspace Downloads, Docs/Sheets Export & Slide Revision
+
+- **Consolidated `notebook_artifacts` MCP Tool & CLI (`src/agy_gemini_notebook/mcp_server.py`, `src/agy_gemini_notebook/cli.py`, `src/agy_gemini_notebook/engines/rpc_bridge.py`, `src/agy_gemini_notebook/engines/router.py`)**:
+  - **Why**: Previously, users and agents could generate Studio artifacts (`report`, `slide_deck`, `data_table`, `infographic`, `video`, `audio`, `quiz`, `flashcards`, `mind_map`) but could not list existing artifacts, download them locally into the repository, export reports/tables to Google Docs or Google Sheets, revise individual slides, or delete stale artifacts without leaving the IDE.
+  - **How**: Added five granular capabilities (`LIST_ARTIFACTS`, `DOWNLOAD_ARTIFACT`, `EXPORT_ARTIFACT`, `REVISE_ARTIFACT`, `DELETE_ARTIFACT`) to `OperationCapability` in `router.py` (preserving `strict_official_only` blocking), implemented `list_artifacts`, `download_artifact`, `export_artifact`, `revise_slide`, and `delete_artifact` in `NotebookRpcBridge` wrapping `notebooklm-py`'s `ArtifactsAPI`, exposed them through a single context-light `notebook_artifacts` MCP tool (`22` tools total) with a mandatory `confirm=True` guardrail on `delete`, and added `agy-gemini-notebook artifacts list|download|export|revise-slide|delete` CLI subcommands.
+- **Secure Workspace Output Containment (`src/agy_gemini_notebook/config.py`)**:
+  - **Why**: Allowing an agent to pass arbitrary `output_path` strings to `download_artifact` creates a path-traversal and sensitive-file overwrite risk (e.g., overwriting `.env`, `.git/config`, `.agents/notebook.json`, or writing outside the repository).
+  - **How**: Added `validate_workspace_output_path()` enforcing strict `resolved.is_relative_to(ws_root)` containment (including symlink resolution), rejecting directory targets, and blocking protected segments (`.env*`, `.git`, `.agents`, `.ssh`, `.aws`, `.gnupg`, `.notebooklm*`, `storage_state.json`, `server_info.json`, `*.cookies.json`).
+- **Typed Studio Style & Format `options` (`rpc_bridge.py`, `mcp_server.py`, `cli.py`, `tests/test_artifacts_lot1.py`)**:
+  - **Why & How**: Extended `generate_artifact` / `notebook_generate_artifact` and `agy-gemini-notebook generate --options '{...}'` with validated enum mapping (`VideoFormat`, `VideoStyle`, `InfographicOrientation`, `InfographicDetail`, `InfographicStyle`, `SlideDeckFormat`, `SlideDeckLength`, `QuizQuantity`, `QuizDifficulty`), and added 16 unit/integration tests in `tests/test_artifacts_lot1.py`.
 
 ### `v1.1.0` (2026-11-30) — Tri-Engine *Official-First* Architecture (Google Gemini Notebook API `v1` Integration)
 

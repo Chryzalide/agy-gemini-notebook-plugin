@@ -41,6 +41,11 @@ class OperationCapability(str, Enum):
     RESEARCH = "research"
     CREATE_AUDIO = "create_audio"
     GENERATE_ARTIFACT = "generate_artifact"
+    LIST_ARTIFACTS = "list_artifacts"
+    DOWNLOAD_ARTIFACT = "download_artifact"
+    EXPORT_ARTIFACT = "export_artifact"
+    REVISE_ARTIFACT = "revise_artifact"
+    DELETE_ARTIFACT = "delete_artifact"
     MANAGE_NOTES = "manage_notes"
 
 

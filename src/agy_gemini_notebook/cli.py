@@ -13,6 +13,7 @@ from agy_gemini_notebook.mcp_server import (
 )
 from agy_gemini_notebook.mcp_server import (
     notebook_add_source,
+    notebook_artifacts,
     notebook_attach,
     notebook_create,
     notebook_create_audio,
@@ -229,16 +230,70 @@ async def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
             workspace_dir=args.workspace,
         )
     if cmd == "generate":
-        return await notebook_generate_artifact(
-            artifact_type=args.artifact_type,
-            instructions=args.instructions,
-            report_format=args.report_format,
-            language_code=args.language,
-            wait=args.wait,
-            timeout=args.timeout,
-            notebook_id=args.notebook_id,
-            workspace_dir=args.workspace,
-        )
+        gen_kwargs: dict[str, Any] = {
+            "artifact_type": args.artifact_type,
+            "instructions": args.instructions,
+            "report_format": args.report_format,
+            "language_code": args.language,
+            "wait": args.wait,
+            "timeout": args.timeout,
+            "notebook_id": args.notebook_id,
+            "workspace_dir": args.workspace,
+        }
+        if getattr(args, "options", None):
+            parsed_options = json.loads(args.options)
+            if not isinstance(parsed_options, dict):
+                raise ValueError("`--options` must be a JSON object.")
+            gen_kwargs["options"] = parsed_options
+        return await notebook_generate_artifact(**gen_kwargs)
+    if cmd == "artifacts":
+        act = args.artifact_action
+        if act == "list":
+            return await notebook_artifacts(
+                action="list",
+                artifact_type=args.type,
+                notebook_id=args.notebook_id,
+                workspace_dir=args.workspace,
+            )
+        if act == "download":
+            return await notebook_artifacts(
+                action="download",
+                artifact_type=args.artifact_type,
+                output_path=args.output_path,
+                artifact_id=args.artifact_id,
+                output_format=args.output_format,
+                notebook_id=args.notebook_id,
+                workspace_dir=args.workspace,
+            )
+        if act == "export":
+            return await notebook_artifacts(
+                action="export",
+                artifact_id=args.artifact_id,
+                export_type=args.export_type,
+                title=args.title,
+                notebook_id=args.notebook_id,
+                workspace_dir=args.workspace,
+            )
+        if act == "revise-slide":
+            return await notebook_artifacts(
+                action="revise_slide",
+                artifact_id=args.artifact_id,
+                slide_index=args.slide_index,
+                prompt=args.prompt,
+                wait=args.wait,
+                timeout=args.timeout,
+                notebook_id=args.notebook_id,
+                workspace_dir=args.workspace,
+            )
+        if act == "delete":
+            return await notebook_artifacts(
+                action="delete",
+                artifact_id=args.artifact_id,
+                confirm=args.confirm,
+                notebook_id=args.notebook_id,
+                workspace_dir=args.workspace,
+            )
+        raise ValueError(f"Unknown artifacts action: {act}")
     if cmd == "notes":
         return await notebook_notes(
             action=args.action,
@@ -563,7 +618,49 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("-l", "--language", default="en", help="Language code.")
     p_gen.add_argument("--wait", action="store_true", help="Wait for completion.")
     p_gen.add_argument("--timeout", type=float, default=300.0, help="Wait timeout in seconds.")
+    p_gen.add_argument(
+        "--options",
+        default=None,
+        help="Optional JSON object of artifact style/format options (e.g. '{\"video_style\":\"whiteboard\"}').",
+    )
     p_gen.add_argument("-n", "--notebook-id", default=None, help="Notebook ID or alias.")
+
+    # artifacts
+    p_art = sub.add_parser(
+        "artifacts",
+        help="List, download into workspace, export to Docs/Sheets, revise slides, or delete Studio artifacts.",
+    )
+    art_sub = p_art.add_subparsers(dest="artifact_action", required=True)
+
+    p_art_list = art_sub.add_parser("list", help="List Studio artifacts in a notebook.")
+    p_art_list.add_argument("--type", default=None, help="Filter by artifact type (audio, video, report, slide_deck, etc.).")
+    p_art_list.add_argument("-n", "--notebook-id", default=None, help="Notebook ID or alias.")
+
+    p_art_dl = art_sub.add_parser("download", help="Download a Studio artifact safely inside the workspace.")
+    p_art_dl.add_argument("artifact_type", help="Artifact type (audio, video, report, slide_deck, data_table, infographic, mind_map, quiz, flashcards).")
+    p_art_dl.add_argument("output_path", help="Destination file path inside the workspace.")
+    p_art_dl.add_argument("--artifact-id", default=None, help="Specific artifact ID (defaults to latest completed).")
+    p_art_dl.add_argument("--format", dest="output_format", default=None, help="Output format (e.g. pdf/pptx for slide_deck; json/markdown/html for quiz/flashcards).")
+    p_art_dl.add_argument("-n", "--notebook-id", default=None, help="Notebook ID or alias.")
+
+    p_art_exp = art_sub.add_parser("export", help="Export a report to Google Docs or a data table to Google Sheets.")
+    p_art_exp.add_argument("artifact_id", help="Artifact ID to export.")
+    p_art_exp.add_argument("--export-type", default="docs", choices=["docs", "sheets"], help="Target Google Workspace format.")
+    p_art_exp.add_argument("-t", "--title", default="Export", help="Exported document title.")
+    p_art_exp.add_argument("-n", "--notebook-id", default=None, help="Notebook ID or alias.")
+
+    p_art_rev = art_sub.add_parser("revise-slide", help="Revise an individual slide (0-based index) in a slide deck.")
+    p_art_rev.add_argument("artifact_id", help="Slide deck artifact ID.")
+    p_art_rev.add_argument("--slide-index", type=int, required=True, help="0-based slide index to revise.")
+    p_art_rev.add_argument("--prompt", required=True, help="Revision instruction for the slide.")
+    p_art_rev.add_argument("--wait", action="store_true", help="Wait for revision to complete.")
+    p_art_rev.add_argument("--timeout", type=float, default=300.0, help="Wait timeout in seconds.")
+    p_art_rev.add_argument("-n", "--notebook-id", default=None, help="Notebook ID or alias.")
+
+    p_art_del = art_sub.add_parser("delete", help="Permanently delete a Studio artifact (requires --confirm).")
+    p_art_del.add_argument("artifact_id", help="Artifact ID to delete.")
+    p_art_del.add_argument("--confirm", action="store_true", help="Confirm permanent deletion.")
+    p_art_del.add_argument("-n", "--notebook-id", default=None, help="Notebook ID or alias.")
 
     # notes
     p_notes = sub.add_parser("notes", help="Manage persistent notes in a notebook.")

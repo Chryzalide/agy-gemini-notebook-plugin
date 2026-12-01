@@ -79,3 +79,81 @@ This document tracks the remaining engineering, testing, and integration tasks r
   - Exposed `[Gemini Notebook](sidecar://gemini-notebook/ui.html)` in the Antigravity 2 Aux Pane.
 - [x] **Promote to `main` (Production Release `v0.1.0`)**:
   - Merged `staging` into `main`, tagged `v0.1.0`, pushed to `origin/main`, and switched the local workspace back to `develop`.
+
+---
+
+## 5. Multi-Session Handoff & Incremental Roadmap (`v1.2.0` – `v1.6.0`)
+
+This section serves as a **self-contained handoff specification** so a new Antigravity 2 session can implement each remaining lot directly without re-investigating prior architectural decisions.
+
+### Maintainer-Approved Principles & Constraints
+- **Incremental Releases**: Ship **one distinct, versioned lot per release** (`v1.3.0`, `v1.4.0`, `v1.5.0`, `v1.6.0`) to maintain steady, transparent Git history (`develop` -> `staging` -> `main` + annotated tag).
+- **Lightweight MCP Context Footprint**: Keep the MCP tool surface compact (**22 -> 24 tools total**) using consolidated action-based tools rather than 50+ single-purpose tools.
+- **Mandatory Destructive Guardrails (`confirm: bool = False`)**: Require explicit `confirm=True` on destructive operations (`notebook_delete`, `notebook_delete_sources`, `notebook_artifacts(action="delete")`, `notebook_chat(action="delete_conversation")`); when `confirm=False`, return `{"status": "confirmation_required", ...}` without mutating remote state.
+- **Official-First & Workspace Containment**: Preserve `NOTEBOOK_STRICT_OFFICIAL_ONLY=1`, strict workspace containment (`validate_workspace_file_path` / `validate_workspace_output_path`), 100% English repository files, zero local filesystem path leaks, and synchronized version numbers across `pyproject.toml`, `plugin.json`, `src/agy_gemini_notebook/__init__.py`, `scripts/setup.sh`, `sidecars/notebook_context_panel/ui.html`, `AGENTS.md`, and `README.md`.
+
+---
+
+### Lot 1 (`v1.2.0`) — Studio Artifact Lifecycle, Secure Workspace Downloads, Docs/Sheets Export & Slide Revision — ✅ COMPLETED
+- [x] `validate_workspace_output_path()` in `src/agy_gemini_notebook/config.py` (workspace containment, symlink resolution, and sensitive-path overwrite protection).
+- [x] `LIST_ARTIFACTS`, `DOWNLOAD_ARTIFACT`, `EXPORT_ARTIFACT`, `REVISE_ARTIFACT`, and `DELETE_ARTIFACT` capabilities in `src/agy_gemini_notebook/engines/router.py`.
+- [x] `list_artifacts`, `download_artifact`, `export_artifact`, `revise_slide`, `delete_artifact`, and typed style/format `options` in `src/agy_gemini_notebook/engines/rpc_bridge.py`.
+- [x] Consolidated `notebook_artifacts` MCP tool (with `confirm=True` delete guardrail) + `agy-gemini-notebook artifacts` CLI subcommands (`list`, `download`, `export`, `revise-slide`, `delete`) + `--options` on `generate`.
+- [x] Dedicated test suite in `tests/test_artifacts_lot1.py` (`45 passed` total, `ruff check` clean) and updated `v1.2.0` documentation.
+
+---
+
+### Lot 2 (`v1.3.0`) — Multi-Notebook Cross-Query, Chat Management, Drive Freshness Sync & Destructive Confirm Guardrails — ⏳ NEXT UP (Ready to Execute)
+
+1. **Multi-Notebook Cross-Query (`0` new MCP tools)**:
+   - Extend `notebook_query` (`src/agy_gemini_notebook/mcp_server.py`) with `notebook_ids: list[str] | None = None` (accepts raw IDs or `.agents/notebook.json` aliases, capped at **5 notebooks max** per call).
+   - Execute queries concurrently with bounded concurrency (`asyncio.Semaphore(3)`) and per-notebook error isolation; return `{"mode": "cross_notebook", "results": [...], ...}` preserving answers and citations per notebook.
+   - Add CLI flag `--notebooks a,b` on `agy-gemini-notebook query`.
+
+2. **Chat Management (`+1` MCP tool: `notebook_chat`)**:
+   - Add `OperationCapability.MANAGE_CHAT` to `src/agy_gemini_notebook/engines/router.py` (routed to `rpc_bridge`, blocked under `NOTEBOOK_STRICT_OFFICIAL_ONLY=1`).
+   - Wrap verified `notebooklm-py 0.8.5` `ChatAPI` methods in `NotebookRpcBridge`:
+     - `get_settings(notebook_id)` -> `client.chat.get_settings(notebook_id)`
+     - `configure(notebook_id, goal=ChatGoal.*, response_length=ChatResponseLength.*, custom_prompt=...)` using verified enums `ChatGoal` (`DEFAULT`, `CUSTOM`, `LEARNING_GUIDE`) and `ChatResponseLength` (`DEFAULT`, `SHORTER`, `LONGER`)
+     - `get_history(notebook_id, limit=100, conversation_id=None)` -> `client.chat.get_history(...)`
+     - `export_markdown(...)` -> format transcript as Markdown (returned in JSON and optionally written to workspace via `validate_workspace_output_path`)
+     - `delete_conversation(notebook_id, conversation_id)` -> `client.chat.delete_conversation(...)` (requires `confirm=True`)
+   - Expose consolidated `@mcp.tool() async def notebook_chat(action=...)` + CLI `agy-gemini-notebook chat settings|configure|history|export|delete`.
+
+3. **Google Drive Freshness & Resync (`+1` MCP tool: `notebook_sync_drive`)**:
+   - Add `OperationCapability.SYNC_DRIVE_SOURCES` to `src/agy_gemini_notebook/engines/router.py`.
+   - Wrap verified `notebooklm-py 0.8.5` `SourcesAPI` methods (`check_freshness(notebook_id, source_id)` and `refresh(notebook_id, source_id)`).
+   - Default `apply: bool = False` previews stale Google Drive sources; `apply=True` refreshes targeted (`source_ids`) or all stale Drive sources.
+   - Expose `@mcp.tool() async def notebook_sync_drive(...)` + CLI `agy-gemini-notebook sync-drive [--apply] [--source-id ...]`.
+
+4. **Mandatory `confirm: bool = False` on `notebook_delete` & `notebook_delete_sources`**:
+   - Update `notebook_delete` and `notebook_delete_sources` in `src/agy_gemini_notebook/mcp_server.py` (and `--confirm` CLI flags if missing) so calling with `confirm=False` returns `{"status": "confirmation_required", "targets": [...], ...}` without deleting anything.
+
+5. **Lot 2 Verification Checklist**:
+   - Update `test_mcp_stdio_server_handshake` tool count in `tests/test_rpc_bridge_and_mcp.py` (`22 -> 24`).
+   - Update existing delete assertions in `tests/test_gcp_enterprise_rest.py` and `tests/test_rpc_bridge_and_mcp.py` to pass `confirm=True` and verify `confirmation_required` when `confirm=False`.
+   - Add `tests/test_lot2_chat_drive_crossquery.py`.
+   - Bump versions to `1.3.0`, update `README.md`, `SKILL.md`, `rules/AGENTS.md`, `AGENTS.md`, and run `.venv/bin/ruff check .` + `.venv/bin/pytest -v`.
+
+---
+
+### Lot 3 (`v1.4.0`) — Optional OS Keyring Storage & Diagnostic `doctor` Command — ⏳ PLANNED
+- [ ] Add optional `keyring>=25.0.0` extra in `pyproject.toml` and implement `src/agy_gemini_notebook/auth_store.py` supporting `NOTEBOOKLM_STORAGE_BACKEND=file|keyring` (`service="agy-gemini-notebook"`, `username="profile:<name>"`).
+- [ ] In `NotebookRpcBridge._open_client()`, materialize keyring secrets into an ephemeral `0o600` temp file inside a `0o700` directory and clean it up in `finally` (concurrency-safe across async profiles without mutating global env vars).
+- [ ] Add CLI `agy-gemini-notebook auth-storage status|migrate-to-keyring|migrate-to-file`.
+- [ ] Implement `src/agy_gemini_notebook/doctor.py` + `agy-gemini-notebook doctor [--human]` auditing Python/`.venv`/packages, Engine 1a (ADC + `GCP_PROJECT_ID` + `notebook.googleapis.com`), Engine 1b (`GCP_PROJECT_NUMBER` + `gcloud`), Engine 2 (session + `0600`/`0700` permissions + `strict_official_only`), `.agents/notebook.json`, Antigravity 2 symlink, and Sidecar status.
+
+---
+
+### Lot 4 (`v1.5.0`) — Multi-Harness Installer (`setup --target`), CLI `--ai` & PyPI Release Packaging — ⏳ PLANNED
+- [ ] Implement `src/agy_gemini_notebook/harness_setup.py` + `agy-gemini-notebook setup --target antigravity|vscode|cursor|claude|codex [--scope user|workspace] [--dry-run]` (non-destructive MCP JSON merge + installing bundled `SKILL.md`).
+- [ ] Add `agy-gemini-notebook --ai` concise LLM command/compliance reference.
+- [ ] Enrich `pyproject.toml` for PyPI (`classifiers`, `urls`, `all` extra, `[tool.hatch.build.targets.wheel.force-include]` bundling `skills/gemini-notebook/SKILL.md` and `rules/AGENTS.md` under `agy_gemini_notebook/_assets/`).
+- [ ] Add `.github/workflows/ci.yml` (`ruff` + `pytest`) and `.github/workflows/release.yml` (OIDC Trusted Publishing + `uv build` wheel content audit).
+
+---
+
+### Lot 5 (`v1.6.0`) — Sidecar UI Artifacts Panel, Keyring Status Badge & Final Polish — ⏳ PLANNED
+- [ ] Add authenticated `GET /api/artifacts` and `POST /api/artifacts/download` endpoints (`X-Sidecar-Token`, loopback origin check, `validate_workspace_output_path`) plus UI controls in `sidecars/notebook_context_panel/`.
+- [ ] Surface Engine 2 storage backend badge (`Keyring` vs `File 0600`) in the Sidecar UI.
+- [ ] Add concise Official-First + Workspace-Bound + 24-Tool positioning comparison section in `README.md`.

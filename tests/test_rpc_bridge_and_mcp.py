@@ -827,7 +827,8 @@ async def test_mcp_stdio_server_handshake() -> None:
         assert init.server_info.name == "gemini_notebook_mcp"
 
         tools = await session.list_tools()
-        assert len(tools.tools) == 21
+        assert len(tools.tools) == 22
+        assert "notebook_artifacts" in {t.name for t in tools.tools}
 
         prompts = await session.list_prompts()
         assert len(prompts.prompts) == 2

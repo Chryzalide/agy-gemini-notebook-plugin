@@ -28,6 +28,7 @@ from agy_gemini_notebook.config import (
     PluginConfig,
     extract_and_validate_resource_id,
     validate_workspace_file_path,
+    validate_workspace_output_path,
 )
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent.parent.parent
@@ -149,6 +150,83 @@ def _serialize_research_task(task: Any) -> dict[str, Any]:
         "report": getattr(task, "report", "") or "",
         "sources": [_serialize_research_source(s) for s in raw_sources],
         "source_count": len(raw_sources),
+    }
+
+
+_ARTIFACT_KIND_ALIASES: dict[str, str] = {
+    "slides": "slide_deck",
+    "mindmap": "mind_map",
+    "table": "data_table",
+    "briefing_doc": "report",
+    "study_guide": "report",
+    "blog_post": "report",
+}
+
+
+def _normalize_artifact_kind(artifact_type: str) -> str:
+    """Normalize an artifact type string and resolve common aliases."""
+    cleaned = (artifact_type or "").strip().lower().replace("-", "_")
+    return _ARTIFACT_KIND_ALIASES.get(cleaned, cleaned)
+
+
+def _resolve_enum_member(enum_cls: Any, raw_value: Any, option_name: str) -> Any:
+    """Resolve a case-insensitive string or enum value against `enum_cls`."""
+    if isinstance(raw_value, enum_cls):
+        return raw_value
+    key = str(raw_value).strip().upper().replace("-", "_").replace(" ", "_")
+    try:
+        return enum_cls[key]
+    except KeyError as exc:
+        allowed = ", ".join(m.name.lower() for m in enum_cls)
+        raise ValueError(
+            f"Invalid `{option_name}` value {raw_value!r}. Expected one of: {allowed}."
+        ) from exc
+
+
+def _resolve_artifact_type_enum(artifact_type: str) -> Any:
+    """Map an artifact type string to `notebooklm._types.artifacts.ArtifactType`."""
+    normalized = _normalize_artifact_kind(artifact_type)
+    from notebooklm._types.artifacts import ArtifactType
+
+    return _resolve_enum_member(ArtifactType, normalized, "artifact_type")
+
+
+def _serialize_artifact(art: Any) -> dict[str, Any]:
+    """Normalize a `notebooklm._types.artifacts.Artifact` object (or dict) into JSON."""
+    if isinstance(art, dict):
+        return art
+    raw_kind = getattr(art, "kind", None)
+    kind_str = (
+        getattr(raw_kind, "value", str(raw_kind)).lower()
+        if raw_kind is not None
+        else "unknown"
+    )
+    status_str = getattr(art, "status_str", None)
+    if status_str is None:
+        raw_status = getattr(art, "status", None)
+        status_str = (
+            getattr(raw_status, "name", str(raw_status)).lower()
+            if raw_status is not None
+            else "unknown"
+        )
+    else:
+        status_str = str(status_str).lower()
+    created_at = getattr(art, "created_at", None)
+    last_modified_at = getattr(art, "last_modified_at", None)
+    return {
+        "artifactId": getattr(art, "id", str(art)),
+        "title": getattr(art, "title", "") or "",
+        "kind": kind_str,
+        "status": status_str,
+        "url": getattr(art, "url", None),
+        "reportKind": getattr(art, "report_kind", None),
+        "durationSeconds": getattr(art, "duration_seconds", None),
+        "createdAt": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
+        "lastModifiedAt": (
+            last_modified_at.isoformat()
+            if hasattr(last_modified_at, "isoformat")
+            else last_modified_at
+        ),
     }
 
 
@@ -1085,8 +1163,12 @@ class NotebookRpcBridge:
         source_ids: list[str] | None = None,
         wait: bool = False,
         timeout: float = 300.0,
+        options: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Generate a Studio Artifact (report, study_guide, mind_map, quiz, flashcards, slide_deck, data_table, infographic, video)."""
+        if options is not None and not isinstance(options, dict):
+            raise ValueError("`options` must be a JSON object / dict when provided.")
+        opts = options or {}
         kind = artifact_type.lower().strip().replace("-", "_")
         async with self._open_client() as client:
             if kind == "mind_map":
@@ -1127,24 +1209,57 @@ class NotebookRpcBridge:
                     extra_instructions=instructions if rfmt != ReportFormat.CUSTOM and instructions else None,
                 )
             elif kind == "quiz":
-                status = await client.artifacts.generate_quiz(
-                    notebook_id,
-                    source_ids=source_ids,
-                    instructions=instructions or None,
-                )
+                quiz_kwargs: dict[str, Any] = {
+                    "source_ids": source_ids,
+                    "instructions": instructions or None,
+                }
+                if opts.get("quantity") is not None or opts.get("difficulty") is not None:
+                    from notebooklm._types.enums import QuizDifficulty, QuizQuantity
+
+                    if opts.get("quantity") is not None:
+                        quiz_kwargs["quantity"] = _resolve_enum_member(
+                            QuizQuantity, opts["quantity"], "quantity"
+                        )
+                    if opts.get("difficulty") is not None:
+                        quiz_kwargs["difficulty"] = _resolve_enum_member(
+                            QuizDifficulty, opts["difficulty"], "difficulty"
+                        )
+                status = await client.artifacts.generate_quiz(notebook_id, **quiz_kwargs)
             elif kind == "flashcards":
-                status = await client.artifacts.generate_flashcards(
-                    notebook_id,
-                    source_ids=source_ids,
-                    instructions=instructions or None,
-                )
+                fc_kwargs: dict[str, Any] = {
+                    "source_ids": source_ids,
+                    "instructions": instructions or None,
+                }
+                if opts.get("quantity") is not None or opts.get("difficulty") is not None:
+                    from notebooklm._types.enums import QuizDifficulty, QuizQuantity
+
+                    if opts.get("quantity") is not None:
+                        fc_kwargs["quantity"] = _resolve_enum_member(
+                            QuizQuantity, opts["quantity"], "quantity"
+                        )
+                    if opts.get("difficulty") is not None:
+                        fc_kwargs["difficulty"] = _resolve_enum_member(
+                            QuizDifficulty, opts["difficulty"], "difficulty"
+                        )
+                status = await client.artifacts.generate_flashcards(notebook_id, **fc_kwargs)
             elif kind == "slide_deck":
-                status = await client.artifacts.generate_slide_deck(
-                    notebook_id,
-                    source_ids=source_ids,
-                    language=language_code,
-                    instructions=instructions or None,
-                )
+                slide_kwargs: dict[str, Any] = {
+                    "source_ids": source_ids,
+                    "language": language_code,
+                    "instructions": instructions or None,
+                }
+                if opts.get("slide_format") is not None or opts.get("slide_length") is not None:
+                    from notebooklm._types.enums import SlideDeckFormat, SlideDeckLength
+
+                    if opts.get("slide_format") is not None:
+                        slide_kwargs["slide_format"] = _resolve_enum_member(
+                            SlideDeckFormat, opts["slide_format"], "slide_format"
+                        )
+                    if opts.get("slide_length") is not None:
+                        slide_kwargs["slide_length"] = _resolve_enum_member(
+                            SlideDeckLength, opts["slide_length"], "slide_length"
+                        )
+                status = await client.artifacts.generate_slide_deck(notebook_id, **slide_kwargs)
             elif kind == "data_table":
                 status = await client.artifacts.generate_data_table(
                     notebook_id,
@@ -1153,19 +1268,55 @@ class NotebookRpcBridge:
                     instructions=instructions or None,
                 )
             elif kind == "infographic":
-                status = await client.artifacts.generate_infographic(
-                    notebook_id,
-                    source_ids=source_ids,
-                    language=language_code,
-                    instructions=instructions or None,
-                )
+                info_kwargs: dict[str, Any] = {
+                    "source_ids": source_ids,
+                    "language": language_code,
+                    "instructions": instructions or None,
+                }
+                if (
+                    opts.get("orientation") is not None
+                    or opts.get("detail_level") is not None
+                    or opts.get("style") is not None
+                ):
+                    from notebooklm._types.enums import (
+                        InfographicDetail,
+                        InfographicOrientation,
+                        InfographicStyle,
+                    )
+
+                    if opts.get("orientation") is not None:
+                        info_kwargs["orientation"] = _resolve_enum_member(
+                            InfographicOrientation, opts["orientation"], "orientation"
+                        )
+                    if opts.get("detail_level") is not None:
+                        info_kwargs["detail_level"] = _resolve_enum_member(
+                            InfographicDetail, opts["detail_level"], "detail_level"
+                        )
+                    if opts.get("style") is not None:
+                        info_kwargs["style"] = _resolve_enum_member(
+                            InfographicStyle, opts["style"], "style"
+                        )
+                status = await client.artifacts.generate_infographic(notebook_id, **info_kwargs)
             elif kind == "video":
-                status = await client.artifacts.generate_video(
-                    notebook_id,
-                    source_ids=source_ids,
-                    language=language_code,
-                    instructions=instructions or None,
-                )
+                vid_kwargs: dict[str, Any] = {
+                    "source_ids": source_ids,
+                    "language": language_code,
+                    "instructions": instructions or None,
+                }
+                if opts.get("video_format") is not None or opts.get("video_style") is not None:
+                    from notebooklm._types.enums import VideoFormat, VideoStyle
+
+                    if opts.get("video_format") is not None:
+                        vid_kwargs["video_format"] = _resolve_enum_member(
+                            VideoFormat, opts["video_format"], "video_format"
+                        )
+                    if opts.get("video_style") is not None:
+                        vid_kwargs["video_style"] = _resolve_enum_member(
+                            VideoStyle, opts["video_style"], "video_style"
+                        )
+                if opts.get("style_prompt") is not None:
+                    vid_kwargs["style_prompt"] = str(opts["style_prompt"])
+                status = await client.artifacts.generate_video(notebook_id, **vid_kwargs)
             elif kind == "audio":
                 return await self.create_audio_overview(
                     notebook_id=notebook_id,
@@ -1197,6 +1348,223 @@ class NotebookRpcBridge:
                 "status": getattr(state_val, "name", str(state_val)).lower() if state_val else "pending",
                 "url": getattr(status, "url", None),
                 "error": getattr(status, "error", None),
+                "engine": "rpc_bridge",
+            }
+
+    async def list_artifacts(
+        self,
+        notebook_id: str,
+        artifact_type: str | None = None,
+    ) -> dict[str, Any]:
+        """List Studio artifacts inside a Gemini Notebook, optionally filtered by type."""
+        type_enum = (
+            _resolve_artifact_type_enum(artifact_type)
+            if artifact_type and artifact_type.strip()
+            else None
+        )
+        async with self._open_client() as client:
+            if type_enum is not None:
+                raw_items = await client.artifacts.list(notebook_id, artifact_type=type_enum)
+            else:
+                raw_items = await client.artifacts.list(notebook_id)
+            items = [_serialize_artifact(item) for item in (raw_items or [])]
+            return {
+                "notebookId": notebook_id,
+                "count": len(items),
+                "artifacts": items,
+                "engine": "rpc_bridge",
+            }
+
+    async def download_artifact(
+        self,
+        notebook_id: str,
+        artifact_type: str,
+        output_path: str | Path,
+        artifact_id: str | None = None,
+        output_format: str | None = None,
+        workspace_dir: str | Path | None = None,
+    ) -> dict[str, Any]:
+        """Download a Studio artifact safely inside the active workspace directory."""
+        kind = _normalize_artifact_kind(artifact_type)
+        supported_download_kinds = {
+            "audio",
+            "video",
+            "report",
+            "slide_deck",
+            "data_table",
+            "infographic",
+            "mind_map",
+            "quiz",
+            "flashcards",
+        }
+        if kind not in supported_download_kinds:
+            raise ValueError(
+                f"Unsupported artifact_type '{artifact_type}' for download. "
+                f"Expected one of: {sorted(supported_download_kinds)}."
+            )
+
+        clean_aid = (
+            extract_and_validate_resource_id(artifact_id, "artifact_id")
+            if artifact_id
+            else None
+        )
+        dest = validate_workspace_output_path(
+            output_path,
+            workspace_dir=workspace_dir,
+            create_parents=True,
+        )
+
+        async with self._open_client() as client:
+            if kind == "audio":
+                saved = await client.artifacts.download_audio(
+                    notebook_id, str(dest), artifact_id=clean_aid
+                )
+            elif kind == "video":
+                saved = await client.artifacts.download_video(
+                    notebook_id, str(dest), artifact_id=clean_aid
+                )
+            elif kind == "report":
+                saved = await client.artifacts.download_report(
+                    notebook_id, str(dest), artifact_id=clean_aid
+                )
+            elif kind == "slide_deck":
+                saved = await client.artifacts.download_slide_deck(
+                    notebook_id,
+                    str(dest),
+                    artifact_id=clean_aid,
+                    output_format=output_format or "pdf",
+                )
+            elif kind == "data_table":
+                saved = await client.artifacts.download_data_table(
+                    notebook_id, str(dest), artifact_id=clean_aid
+                )
+            elif kind == "infographic":
+                saved = await client.artifacts.download_infographic(
+                    notebook_id, str(dest), artifact_id=clean_aid
+                )
+            elif kind == "mind_map":
+                saved = await client.artifacts.download_mind_map(
+                    notebook_id, str(dest), artifact_id=clean_aid
+                )
+            elif kind == "quiz":
+                saved = await client.artifacts.download_quiz(
+                    notebook_id,
+                    str(dest),
+                    artifact_id=clean_aid,
+                    output_format=output_format or "json",
+                )
+            else:
+                saved = await client.artifacts.download_flashcards(
+                    notebook_id,
+                    str(dest),
+                    artifact_id=clean_aid,
+                    output_format=output_format or "json",
+                )
+
+            return {
+                "status": "downloaded",
+                "notebookId": notebook_id,
+                "artifactType": kind,
+                "artifactId": clean_aid,
+                "outputPath": str(saved or dest),
+                "engine": "rpc_bridge",
+            }
+
+    async def export_artifact(
+        self,
+        notebook_id: str,
+        artifact_id: str,
+        title: str = "Export",
+        export_type: str = "docs",
+    ) -> dict[str, Any]:
+        """Export a report artifact to Google Docs or a data table artifact to Google Sheets."""
+        clean_aid = extract_and_validate_resource_id(artifact_id, "artifact_id")
+        etype = (export_type or "docs").strip().lower()
+        async with self._open_client() as client:
+            if etype in ("sheets", "sheet", "data_table", "spreadsheet"):
+                normalized_type = "sheets"
+                res = await client.artifacts.export_data_table(
+                    notebook_id,
+                    clean_aid,
+                    title=title,
+                )
+            elif etype in ("docs", "doc", "report", "document"):
+                normalized_type = "docs"
+                res = await client.artifacts.export_report(
+                    notebook_id,
+                    clean_aid,
+                    title=title,
+                )
+            else:
+                raise ValueError(
+                    f"Unsupported export_type '{export_type}'. Expected 'docs' or 'sheets'."
+                )
+            return {
+                "status": "exported",
+                "notebookId": notebook_id,
+                "artifactId": clean_aid,
+                "exportType": normalized_type,
+                "title": title,
+                "result": res,
+                "engine": "rpc_bridge",
+            }
+
+    async def revise_slide(
+        self,
+        notebook_id: str,
+        artifact_id: str,
+        slide_index: int,
+        prompt: str,
+        wait: bool = False,
+        timeout: float = 300.0,
+    ) -> dict[str, Any]:
+        """Revise an individual slide (0-based index) inside an existing slide deck artifact."""
+        clean_aid = extract_and_validate_resource_id(artifact_id, "artifact_id")
+        if not isinstance(slide_index, int) or isinstance(slide_index, bool) or slide_index < 0:
+            raise ValueError("`slide_index` must be a non-negative integer (0-based index).")
+        cleaned_prompt = (prompt or "").strip()
+        if not cleaned_prompt:
+            raise ValueError("`prompt` must be a non-empty revision instruction.")
+
+        async with self._open_client() as client:
+            status = await client.artifacts.revise_slide(
+                notebook_id,
+                clean_aid,
+                slide_index,
+                cleaned_prompt,
+            )
+            task_id = getattr(status, "task_id", "")
+            if wait and task_id:
+                status = await client.artifacts.wait_for_completion(
+                    notebook_id,
+                    task_id,
+                    timeout=timeout,
+                )
+            state_val = getattr(status, "status", None)
+            return {
+                "notebookId": notebook_id,
+                "artifactId": clean_aid,
+                "slideIndex": slide_index,
+                "taskId": task_id,
+                "status": getattr(state_val, "name", str(state_val)).lower() if state_val else "pending",
+                "url": getattr(status, "url", None),
+                "error": getattr(status, "error", None),
+                "engine": "rpc_bridge",
+            }
+
+    async def delete_artifact(
+        self,
+        notebook_id: str,
+        artifact_id: str,
+    ) -> dict[str, Any]:
+        """Permanently delete a Studio artifact from a Gemini Notebook."""
+        clean_aid = extract_and_validate_resource_id(artifact_id, "artifact_id")
+        async with self._open_client() as client:
+            await client.artifacts.delete(notebook_id, clean_aid)
+            return {
+                "status": "deleted",
+                "notebookId": notebook_id,
+                "deletedArtifactId": clean_aid,
                 "engine": "rpc_bridge",
             }
 

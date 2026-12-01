@@ -42,6 +42,7 @@ _BLOCKED_SYNC_NAMES: frozenset[str] = frozenset(
         "credentials.db",
     }
 )
+_BLOCKED_OUTPUT_NAMES: frozenset[str] = _BLOCKED_SYNC_NAMES | {".agents"}
 
 
 def extract_and_validate_resource_id(raw_id: str, field_name: str = "resource_id") -> str:
@@ -150,6 +151,47 @@ def validate_workspace_file_path(
 
     if not resolved.is_file():
         raise FileNotFoundError(f"File not found: {resolved}")
+    return resolved
+
+
+def validate_workspace_output_path(
+    output_path: str | Path,
+    workspace_dir: str | Path | None = None,
+    *,
+    create_parents: bool = True,
+) -> Path:
+    """Resolve `output_path` and enforce strict workspace containment and overwrite exclusions."""
+    raw_str = str(output_path).strip()
+    if not raw_str:
+        raise ValueError("Output path must not be empty.")
+
+    ws_root = resolve_workspace_dir(workspace_dir)
+    raw = Path(raw_str).expanduser()
+    candidate = (ws_root / raw) if not raw.is_absolute() else raw
+    resolved = candidate.resolve(strict=False)
+
+    if not resolved.is_relative_to(ws_root):
+        raise ValueError(
+            f"Output path {str(output_path)!r} resolves outside the active workspace directory ({ws_root})."
+        )
+    if resolved == ws_root or (resolved.exists() and resolved.is_dir()):
+        raise ValueError(
+            f"Output path {str(output_path)!r} must point to a file inside the workspace, not a directory."
+        )
+
+    for part in resolved.relative_to(ws_root).parts:
+        lower_part = part.lower()
+        if (
+            lower_part in _BLOCKED_OUTPUT_NAMES
+            or lower_part.startswith(".env.")
+            or lower_part.endswith(".cookies.json")
+        ):
+            raise ValueError(
+                f"Writing to protected or sensitive path segment {part!r} is not permitted."
+            )
+
+    if create_parents:
+        resolved.parent.mkdir(parents=True, exist_ok=True)
     return resolved
 
 

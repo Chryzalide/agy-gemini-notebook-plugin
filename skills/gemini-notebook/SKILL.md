@@ -39,7 +39,8 @@ Use this skill whenever the user mentions **Gemini Notebook**, **NotebookLM**, *
 - `notebook_add_source`: Add raw text (`text`), a web URL (`web`), a YouTube video (`youtube`), or a Google Drive document (`gdrive`) (Dual-Engine).
 - `notebook_delete_sources`: Delete one or more sources from a notebook (Dual-Engine).
 - `notebook_create_audio`: Generate a podcast Audio Overview (`deep-dive`, `brief`, `critique`, `debate`) (Dual-Engine).
-- `notebook_generate_artifact`: Generate Studio Artifacts (`report`, `study_guide`, `briefing_doc`, `blog_post`, `mind_map`, `quiz`, `flashcards`, `slide_deck`, `data_table`, `infographic`, `video`).
+- `notebook_generate_artifact`: Generate Studio Artifacts (`report`, `study_guide`, `briefing_doc`, `blog_post`, `mind_map`, `quiz`, `flashcards`, `slide_deck`, `data_table`, `infographic`, `video`) with optional style/format `options` (e.g., `video_format`, `video_style`, `orientation`, `detail_level`, `style`, `slide_format`, `slide_length`, `quantity`, `difficulty`).
+- `notebook_artifacts`: Manage generated Studio artifacts (`action`: `"list"`, `"download"` into the active workspace via `validate_workspace_output_path`, `"export"` to Google Docs or Sheets, `"revise_slide"` by 0-based `slide_index`, or `"delete"` requiring `confirm=True`).
 - `notebook_notes`: Manage persistent cross-session notes inside the notebook (`action` in `"list"`, `"get"`, `"create"`, `"update"`, `"delete"`).
 
 ## Recommended Workflows
