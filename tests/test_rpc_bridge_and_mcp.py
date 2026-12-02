@@ -424,9 +424,18 @@ async def test_dual_engine_fallback_crud_and_sync(
     )
     assert added_drv["source"]["driveDocumentId"] == "1a2b3c4d"
 
-    # 6. Delete sources, rename, share, and delete notebook via RPC fallback
+    # 6. Delete sources, rename, share, and delete notebook via RPC fallback (confirm=True guardrails)
+    unconfirmed_src = await notebook_delete_sources(
+        source_ids=["src-1"],
+        workspace_dir=str(tmp_path),
+    )
+    assert unconfirmed_src["status"] == "confirmation_required"
+    assert unconfirmed_src["targets"] == ["src-1"]
+    mock_rpc_client.sources.delete.assert_not_awaited()
+
     del_src = await notebook_delete_sources(
         source_ids=["src-1"],
+        confirm=True,
         workspace_dir=str(tmp_path),
     )
     assert del_src["deletedSourceIds"] == ["src-1"]
@@ -441,8 +450,17 @@ async def test_dual_engine_fallback_crud_and_sync(
     shared = await notebook_share(public=True, workspace_dir=str(tmp_path))
     assert "https://notebooklm.google.com/notebook/" in shared["shareUrl"]
 
+    unconfirmed_nb = await notebook_delete(
+        notebook_ids=["nb-created"],
+        workspace_dir=str(tmp_path),
+    )
+    assert unconfirmed_nb["status"] == "confirmation_required"
+    assert unconfirmed_nb["targets"] == ["nb-created"]
+    mock_rpc_client.notebooks.delete.assert_not_awaited()
+
     deleted = await notebook_delete(
         notebook_ids=["nb-created"],
+        confirm=True,
         workspace_dir=str(tmp_path),
     )
     assert deleted["deleted"] == ["nb-created"]
@@ -827,8 +845,9 @@ async def test_mcp_stdio_server_handshake() -> None:
         assert init.server_info.name == "gemini_notebook_mcp"
 
         tools = await session.list_tools()
-        assert len(tools.tools) == 22
-        assert "notebook_artifacts" in {t.name for t in tools.tools}
+        assert len(tools.tools) == 24
+        tool_names = {t.name for t in tools.tools}
+        assert {"notebook_artifacts", "notebook_chat", "notebook_sync_drive"}.issubset(tool_names)
 
         prompts = await session.list_prompts()
         assert len(prompts.prompts) == 2

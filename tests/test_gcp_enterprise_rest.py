@@ -556,8 +556,16 @@ async def test_mcp_tools_gcp_enterprise_rest_routing(
     assert synced["engine"] == "gcp_enterprise_rest"
     assert synced["uploaded"][0]["result"]["sourceId"]["id"] == "src-uploaded"
 
+    unconfirmed_src = await notebook_delete_sources(
+        source_ids=["src-1"],
+        workspace_dir=str(tmp_path),
+    )
+    assert unconfirmed_src["status"] == "confirmation_required"
+    assert unconfirmed_src["targets"] == ["src-1"]
+
     del_src = await notebook_delete_sources(
         source_ids=["src-1"],
+        confirm=True,
         workspace_dir=str(tmp_path),
     )
     assert del_src["engine"] == "gcp_enterprise_rest"
@@ -583,8 +591,16 @@ async def test_mcp_tools_gcp_enterprise_rest_routing(
     assert qa["engine"] == "gcp_enterprise_rest"
     assert qa["answer"] == "Enterprise REST answer"
 
+    unconfirmed_nb = await notebook_delete(
+        notebook_ids=["nb-gcp-1"],
+        workspace_dir=str(tmp_path),
+    )
+    assert unconfirmed_nb["status"] == "confirmation_required"
+    assert unconfirmed_nb["targets"] == ["nb-gcp-1"]
+
     deleted = await notebook_delete(
         notebook_ids=["nb-gcp-1"],
+        confirm=True,
         workspace_dir=str(tmp_path),
     )
     assert deleted["engine"] == "gcp_enterprise_rest"

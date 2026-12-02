@@ -103,41 +103,36 @@ This section serves as a **self-contained handoff specification** so a new Antig
 
 ---
 
-### Lot 2 (`v1.3.0`) — Multi-Notebook Cross-Query, Chat Management, Drive Freshness Sync & Destructive Confirm Guardrails — ⏳ NEXT UP (Ready to Execute)
+### Lot 2 (`v1.3.0`) — Multi-Notebook Cross-Query, Chat Management, Drive Freshness Sync & Destructive Confirm Guardrails — ✅ COMPLETED
 
 1. **Multi-Notebook Cross-Query (`0` new MCP tools)**:
-   - Extend `notebook_query` (`src/agy_gemini_notebook/mcp_server.py`) with `notebook_ids: list[str] | None = None` (accepts raw IDs or `.agents/notebook.json` aliases, capped at **5 notebooks max** per call).
-   - Execute queries concurrently with bounded concurrency (`asyncio.Semaphore(3)`) and per-notebook error isolation; return `{"mode": "cross_notebook", "results": [...], ...}` preserving answers and citations per notebook.
-   - Add CLI flag `--notebooks a,b` on `agy-gemini-notebook query`.
+   - [x] Extended `notebook_query` (`src/agy_gemini_notebook/mcp_server.py`) with `notebook_ids: list[str] | None = None` (accepts raw IDs or `.agents/notebook.json` aliases, capped at **5 notebooks max** per call).
+   - [x] Executed queries concurrently with bounded concurrency (`asyncio.Semaphore(3)`) and per-notebook error isolation; returns `{"mode": "cross_notebook", "results": [...], ...}` preserving answers and citations per notebook.
+   - [x] Added CLI flag `--notebooks a,b` on `agy-gemini-notebook query`.
 
 2. **Chat Management (`+1` MCP tool: `notebook_chat`)**:
-   - Add `OperationCapability.MANAGE_CHAT` to `src/agy_gemini_notebook/engines/router.py` (routed to `rpc_bridge`, blocked under `NOTEBOOK_STRICT_OFFICIAL_ONLY=1`).
-   - Wrap verified `notebooklm-py 0.8.5` `ChatAPI` methods in `NotebookRpcBridge`:
-     - `get_settings(notebook_id)` -> `client.chat.get_settings(notebook_id)`
-     - `configure(notebook_id, goal=ChatGoal.*, response_length=ChatResponseLength.*, custom_prompt=...)` using verified enums `ChatGoal` (`DEFAULT`, `CUSTOM`, `LEARNING_GUIDE`) and `ChatResponseLength` (`DEFAULT`, `SHORTER`, `LONGER`)
-     - `get_history(notebook_id, limit=100, conversation_id=None)` -> `client.chat.get_history(...)`
-     - `export_markdown(...)` -> format transcript as Markdown (returned in JSON and optionally written to workspace via `validate_workspace_output_path`)
-     - `delete_conversation(notebook_id, conversation_id)` -> `client.chat.delete_conversation(...)` (requires `confirm=True`)
-   - Expose consolidated `@mcp.tool() async def notebook_chat(action=...)` + CLI `agy-gemini-notebook chat settings|configure|history|export|delete`.
+   - [x] Added `OperationCapability.MANAGE_CHAT` to `src/agy_gemini_notebook/engines/router.py` (routed to `rpc_bridge`, blocked under `NOTEBOOK_STRICT_OFFICIAL_ONLY=1`).
+   - [x] Wrapped verified `notebooklm-py 0.8.5` `ChatAPI` methods in `NotebookRpcBridge`: `get_chat_settings`, `configure_chat` (with partial-update read-modify-write preservation), `get_chat_history`, `export_chat_markdown` (workspace-safe via `validate_workspace_output_path`), and `delete_chat_conversation`.
+   - [x] Exposed consolidated `@mcp.tool() async def notebook_chat(action=...)` (`confirm=True` required for `delete_conversation`) + CLI `agy-gemini-notebook chat settings|configure|history|export|delete`.
 
 3. **Google Drive Freshness & Resync (`+1` MCP tool: `notebook_sync_drive`)**:
-   - Add `OperationCapability.SYNC_DRIVE_SOURCES` to `src/agy_gemini_notebook/engines/router.py`.
-   - Wrap verified `notebooklm-py 0.8.5` `SourcesAPI` methods (`check_freshness(notebook_id, source_id)` and `refresh(notebook_id, source_id)`).
-   - Default `apply: bool = False` previews stale Google Drive sources; `apply=True` refreshes targeted (`source_ids`) or all stale Drive sources.
-   - Expose `@mcp.tool() async def notebook_sync_drive(...)` + CLI `agy-gemini-notebook sync-drive [--apply] [--source-id ...]`.
+   - [x] Added `OperationCapability.SYNC_DRIVE_SOURCES` to `src/agy_gemini_notebook/engines/router.py`.
+   - [x] Wrapped verified `notebooklm-py 0.8.5` `SourcesAPI` methods (`check_freshness(notebook_id, source_id)` and `refresh(notebook_id, source_id)`) in `NotebookRpcBridge.sync_drive_sources()`.
+   - [x] Default `apply: bool = False` previews stale Google Drive sources; `apply=True` refreshes targeted (`source_ids`) or all stale Drive sources.
+   - [x] Exposed `@mcp.tool() async def notebook_sync_drive(...)` + CLI `agy-gemini-notebook sync-drive [--apply] [--source-id ...]`.
 
 4. **Mandatory `confirm: bool = False` on `notebook_delete` & `notebook_delete_sources`**:
-   - Update `notebook_delete` and `notebook_delete_sources` in `src/agy_gemini_notebook/mcp_server.py` (and `--confirm` CLI flags if missing) so calling with `confirm=False` returns `{"status": "confirmation_required", "targets": [...], ...}` without deleting anything.
+   - [x] Updated `notebook_delete` and `notebook_delete_sources` in `src/agy_gemini_notebook/mcp_server.py` (and added CLI `delete --confirm` / `delete-sources --confirm`) so `confirm=False` returns `{"status": "confirmation_required", "targets": [...], ...}` without mutating remote state.
 
 5. **Lot 2 Verification Checklist**:
-   - Update `test_mcp_stdio_server_handshake` tool count in `tests/test_rpc_bridge_and_mcp.py` (`22 -> 24`).
-   - Update existing delete assertions in `tests/test_gcp_enterprise_rest.py` and `tests/test_rpc_bridge_and_mcp.py` to pass `confirm=True` and verify `confirmation_required` when `confirm=False`.
-   - Add `tests/test_lot2_chat_drive_crossquery.py`.
-   - Bump versions to `1.3.0`, update `README.md`, `SKILL.md`, `rules/AGENTS.md`, `AGENTS.md`, and run `.venv/bin/ruff check .` + `.venv/bin/pytest -v`.
+   - [x] Updated `test_mcp_stdio_server_handshake` tool count in `tests/test_rpc_bridge_and_mcp.py` (`22 -> 24`).
+   - [x] Updated delete assertions in `tests/test_gcp_enterprise_rest.py` and `tests/test_rpc_bridge_and_mcp.py` to test `confirmation_required` when `confirm=False` and pass `confirm=True` for deletion.
+   - [x] Added `tests/test_lot2_chat_drive_crossquery.py` (`50 passed` total, `ruff check` clean).
+   - [x] Bumped versions to `1.3.0` and updated `README.md`, `SKILL.md`, `rules/AGENTS.md`, `AGENTS.md`, `scripts/setup.sh`, and `sidecars/notebook_context_panel/ui.html`.
 
 ---
 
-### Lot 3 (`v1.4.0`) — Optional OS Keyring Storage & Diagnostic `doctor` Command — ⏳ PLANNED
+### Lot 3 (`v1.4.0`) — Optional OS Keyring Storage & Diagnostic `doctor` Command — ⏳ NEXT UP (Ready to Execute)
 - [ ] Add optional `keyring>=25.0.0` extra in `pyproject.toml` and implement `src/agy_gemini_notebook/auth_store.py` supporting `NOTEBOOKLM_STORAGE_BACKEND=file|keyring` (`service="agy-gemini-notebook"`, `username="profile:<name>"`).
 - [ ] In `NotebookRpcBridge._open_client()`, materialize keyring secrets into an ephemeral `0o600` temp file inside a `0o700` directory and clean it up in `finally` (concurrency-safe across async profiles without mutating global env vars).
 - [ ] Add CLI `agy-gemini-notebook auth-storage status|migrate-to-keyring|migrate-to-file`.

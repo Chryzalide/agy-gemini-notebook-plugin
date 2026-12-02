@@ -1,6 +1,6 @@
 # 📓 Gemini Notebook by Chryzalide (`agy-gemini-notebook-plugin`)
 
-![Version](https://img.shields.io/badge/version-v1.2.0-blue)
+![Version](https://img.shields.io/badge/version-v1.3.0-blue)
 ![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-green)
 [![Author](https://img.shields.io/badge/author-Souryan%20Aug%C3%A9-purple)](https://souryan-auge.fr/)
@@ -52,6 +52,11 @@ Google's official `notebook.googleapis.com` Public Preview is a welcome step for
 - 🎯 **Invoke Notebooks by ID, Alias, or Fuzzy Title (`notebook_invoke` & `notebook_query`)**:
   - Attach a default notebook (plus named aliases and `strict_official_only` preferences) to your repository via `.agents/notebook.json`.
   - Invoke any notebook on the fly by ID, workspace alias, or fuzzy title match—with optional one-step grounded Q&A and inline source citations.
+  - **Multi-Notebook Cross-Query (`notebook_ids`)**: Query up to **5 notebooks concurrently** (by raw ID or workspace alias, bounded by `asyncio.Semaphore(3)` with per-notebook error isolation) in a single `notebook_query` or `agy-gemini-notebook query --notebooks` call.
+- 🗂️ **Chat Persona, Transcript Export & Google Drive Freshness (`notebook_chat` & `notebook_sync_drive`)**:
+  - Read and configure chat persona/goal (`default`, `custom`, `learning_guide`) and response length (`default`, `shorter`, `longer`) with partial-update preservation, inspect conversation turns, export Markdown transcripts safely into your repository, and delete conversations safely.
+  - Preview stale Google Drive sources (`apply=False`) and selectively or batch-refresh them (`apply=True` / `--apply`).
+  - **Mandatory `confirm=True` Destructive Guardrails**: `notebook_delete`, `notebook_delete_sources`, `notebook_artifacts(action="delete")`, and `notebook_chat(action="delete_conversation")` all require explicit `confirm=True` (or `--confirm` in CLI), returning a safe `confirmation_required` preview otherwise.
 - 🔬 **Autonomous Fast & Deep Research (`notebook_research`)**:
   - Pilot NotebookLM's **Fast Research** (`mode="fast"`), **Deep Research** (`mode="deep"`), and **Source Discovery** (`mode="discover"`) across the **Web** or **Google Drive**, and automatically import verified sources into your notebook.
 - 📝 **Documentary Research $\rightarrow$ Local Markdown Synthesis**:
@@ -114,7 +119,7 @@ flowchart LR
     end
 
     subgraph Server["Gemini Notebook by Chryzalide"]
-        MCP["FastMCP Server (22 Tools + EngineRouter)"]
+        MCP["FastMCP Server (24 Tools + EngineRouter)"]
     end
 
     subgraph E1A["Engine 1a: Official Consumer API (v1)"]
@@ -297,6 +302,20 @@ agy-gemini-notebook login --gcloud
 # Invoke a notebook by fuzzy title or alias and ask a grounded question
 agy-gemini-notebook invoke "System Architecture" -q "What are the latency SLAs?"
 
+# Cross-query up to 5 notebooks concurrently (IDs or workspace aliases)
+agy-gemini-notebook query "Compare auth and latency SLAs" --notebooks arch,sec
+
+# Configure chat persona, inspect history, and export Markdown transcript into the workspace
+agy-gemini-notebook chat configure --goal custom --response-length shorter --custom-prompt "Answer in concise ADR bullets"
+agy-gemini-notebook chat export -o docs/research/chat-transcript.md
+
+# Preview stale Google Drive sources, then refresh them
+agy-gemini-notebook sync-drive
+agy-gemini-notebook sync-drive --apply
+
+# Destructive CLI commands require explicit --confirm
+agy-gemini-notebook delete <notebook_id> --confirm
+
 # Create a notebook and run autonomous Deep Research with source auto-import
 agy-gemini-notebook create "WebGPU Compute Patterns" --attach --alias webgpu
 agy-gemini-notebook research "WebGPU subgroup operations performance" --mode deep
@@ -324,15 +343,17 @@ agy-gemini-notebook artifacts revise-slide <artifact_id> --slide-index 0 --promp
 | **Notebook CRUD & Sharing** | `notebook_list` | Tri-Engine (`1a > 1b > 2`) | List notebooks (`v1/notebooks`, `v1alpha` recently viewed, or RPC full list) |
 | | `notebook_get` | Tri-Engine (`1a > 1b > 2`) | Retrieve notebook metadata and normalized source list |
 | | `notebook_create` | Tri-Engine (`1a > 1b > 2`) | Create a new Gemini Notebook (and optionally bind it to the workspace) |
-| | `notebook_delete` | Engine 1b / Engine 2 | Delete one or more notebooks (`v1alpha` `batchDelete` or RPC bridge) |
+| | `notebook_delete` | Engine 1b / Engine 2 | Delete one or more notebooks (`v1alpha` `batchDelete` or RPC bridge; requires `confirm=True`) |
 | | `notebook_rename` | Engine 1a (`v1 PATCH`) / Engine 2 | Rename an existing notebook via Official `v1` `PATCH` or RPC bridge |
 | | `notebook_share` | Engine 1b / Engine 2 | Share a notebook with users (Enterprise IAM) or toggle public link sharing (RPC) |
 | **Sources & Code Sync** | `notebook_sync_files` | Tri-Engine (`1a > 1b > 2`) | Upload local workspace files (up to 200 MiB via chunked Resumable `UploadSource` in `v1`!) |
 | | `notebook_add_source` | Tri-Engine (`1a > 1b > 2`) | Ingest a web URL, raw text, YouTube video (`v1`/`v1alpha`/`rpc`), or Google Drive document (`1b`/`2`) |
-| | `notebook_delete_sources` | Engine 1b / Engine 2 | Delete specific sources from a notebook |
+| | `notebook_sync_drive` | Engine 2 (RPC) | Preview stale Google Drive sources (`apply=False`) and refresh stale sources (`apply=True`) |
+| | `notebook_delete_sources` | Engine 1b / Engine 2 | Delete specific sources from a notebook (requires `confirm=True`) |
 | | `notebook_search_sources` | Engine 2 (RPC) | Keyword/semantic search across sources inside a notebook |
 | | `notebook_get_source_text` | Engine 2 (RPC) | Extract the full indexed plain text of a specific source |
-| **Grounded Q&A & Research** | `notebook_query` | Engine 1b (`engine_id`) / Engine 2 | Ask a grounded RAG question with inline citations (and optionally save as a note) |
+| **Grounded Q&A & Research** | `notebook_query` | Engine 1b (`engine_id`) / Engine 2 | Ask a grounded RAG question against 1 or up to 5 notebooks concurrently (`notebook_ids`) with inline citations |
+| | `notebook_chat` | Engine 2 (RPC) | Manage chat persona/settings (`settings`, `configure`), `history`, workspace-safe Markdown `export`, and `delete_conversation` (`confirm=True`) |
 | | `notebook_research` | Engine 2 (RPC) | Launch **Fast Research** (`fast`), **Deep Research** (`deep`), or **Source Discovery** (`discover`) on Web or Drive |
 | | `notebook_research_status` | Engine 2 (RPC) | Poll or cancel an asynchronous research task and auto-import discovered sources |
 | **Studio Artifacts & Notes** | `notebook_create_audio` | Engine 1b / Engine 2 | Generate a podcast **Audio Overview** |
@@ -345,6 +366,21 @@ agy-gemini-notebook artifacts revise-slide <artifact_id> --slide-index 0 --promp
 ## 📦 Versioning & Changelog
 
 This project follows strict, transparent versioning. **Every version update and change made to the repository must be documented, explained, and recorded in this section of `README.md`** (and kept synchronized across `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`).
+
+### `v1.3.0` (2026-12-02) — Multi-Notebook Cross-Query, Chat Management, Google Drive Freshness Sync & Destructive Confirm Guardrails
+
+- **Multi-Notebook Cross-Query (`src/agy_gemini_notebook/mcp_server.py`, `src/agy_gemini_notebook/cli.py`)**:
+  - **Why**: Engineering and architectural questions frequently span multiple project notebooks (e.g., `architecture`, `security`, and `research` aliases). Querying them sequentially from an agent added latency and round-trips, while adding a separate tool would inflate the MCP context footprint.
+  - **How**: Extended the existing `notebook_query` MCP tool (`0` new tools) with `notebook_ids: list[str] | None = None` (accepting raw IDs or `.agents/notebook.json` aliases, capped at `5` notebooks max, deduplicated), running concurrent queries under `asyncio.Semaphore(3)` with per-notebook error isolation (`status="ok"|"partial"|"error"`), and added `--notebooks a,b` to `agy-gemini-notebook query`.
+- **Consolidated `notebook_chat` Tool & CLI (`src/agy_gemini_notebook/engines/router.py`, `rpc_bridge.py`, `mcp_server.py`, `cli.py`)**:
+  - **Why**: Users and coding agents needed to inspect and tune a notebook's persona/response length, review prior conversation turns, export transcripts as local Markdown, and reset server-side conversations without switching to the web UI.
+  - **How**: Added `OperationCapability.MANAGE_CHAT` in `router.py` (blocked under `NOTEBOOK_STRICT_OFFICIAL_ONLY=1`), implemented `get_chat_settings`, `configure_chat` (with read-modify-write partial-update preservation over `notebooklm-py`'s `ChatAPI.configure`), `get_chat_history`, `export_chat_markdown` (enforcing `validate_workspace_output_path()` before RPC calls), and `delete_chat_conversation` in `NotebookRpcBridge`, exposed via `@mcp.tool() notebook_chat` (`23rd` tool) and `agy-gemini-notebook chat settings|configure|history|export|delete`.
+- **Google Drive Freshness Check & Resync (`src/agy_gemini_notebook/engines/router.py`, `rpc_bridge.py`, `mcp_server.py`, `cli.py`)**:
+  - **Why**: Linked Google Docs, Sheets, and Slides inside a notebook go stale as teammates edit them in Google Drive, leading to outdated grounded answers.
+  - **How**: Added `OperationCapability.SYNC_DRIVE_SOURCES`, implemented `sync_drive_sources` in `NotebookRpcBridge` wrapping `client.sources.check_freshness()` and `client.sources.refresh()` (skipping non-Drive sources and only refreshing stale sources when `apply=True`), exposed `@mcp.tool() notebook_sync_drive` (`24` tools total; `apply=False` read-only preview by default), and added `agy-gemini-notebook sync-drive [--apply] [--source-id ...]`.
+- **Mandatory `confirm=True` Guardrails on All Destructive Operations (`mcp_server.py`, `cli.py`, `tests/test_lot2_chat_drive_crossquery.py`)**:
+  - **Why**: Accidental deletion of notebooks or sources by an autonomous agent can cause irreversible data loss; all destructive MCP tools needed consistent confirmation gates.
+  - **How**: Enforced `confirm: bool = False` on `notebook_delete` and `notebook_delete_sources` (matching `notebook_artifacts(action="delete")` and `notebook_chat(action="delete_conversation")`), returning `{"status": "confirmation_required", "targets": [...], ...}` when `confirm=False`, added `agy-gemini-notebook delete --confirm` and `delete-sources --confirm`, and added the Lot 2 test suite in `tests/test_lot2_chat_drive_crossquery.py` (`50 passed` total, `ruff check` clean).
 
 ### `v1.2.0` (2026-12-01) — Studio Artifact Lifecycle, Secure Workspace Downloads, Docs/Sheets Export & Slide Revision
 

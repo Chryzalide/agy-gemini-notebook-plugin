@@ -47,6 +47,8 @@ class OperationCapability(str, Enum):
     REVISE_ARTIFACT = "revise_artifact"
     DELETE_ARTIFACT = "delete_artifact"
     MANAGE_NOTES = "manage_notes"
+    MANAGE_CHAT = "manage_chat"
+    SYNC_DRIVE_SOURCES = "sync_drive_sources"
 
 
 CONSUMER_V1_CAPABILITIES: frozenset[OperationCapability] = frozenset(

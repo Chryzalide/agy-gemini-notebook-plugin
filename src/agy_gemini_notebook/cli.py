@@ -15,8 +15,11 @@ from agy_gemini_notebook.mcp_server import (
     notebook_add_source,
     notebook_artifacts,
     notebook_attach,
+    notebook_chat,
     notebook_create,
     notebook_create_audio,
+    notebook_delete,
+    notebook_delete_sources,
     notebook_generate_artifact,
     notebook_get,
     notebook_invoke,
@@ -29,6 +32,7 @@ from agy_gemini_notebook.mcp_server import (
     notebook_research_status,
     notebook_search_sources,
     notebook_status,
+    notebook_sync_drive,
     notebook_sync_files,
 )
 
@@ -153,12 +157,33 @@ async def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
             workspace_dir=args.workspace,
         )
     if cmd == "query":
+        parsed_notebooks = (
+            [item.strip() for item in args.notebooks.split(",") if item.strip()]
+            if getattr(args, "notebooks", None) is not None
+            else None
+        )
         return await notebook_query(
             question=args.question,
             notebook_id=args.notebook_id,
+            notebook_ids=parsed_notebooks,
             conversation_id=args.conversation_id,
             save_as_note=args.save_as_note,
             note_title=args.note_title,
+            engine=args.engine,
+            workspace_dir=args.workspace,
+        )
+    if cmd == "delete":
+        return await notebook_delete(
+            notebook_ids=args.notebook_ids,
+            confirm=args.confirm,
+            engine=args.engine,
+            workspace_dir=args.workspace,
+        )
+    if cmd == "delete-sources":
+        return await notebook_delete_sources(
+            source_ids=args.source_ids,
+            notebook_id=args.notebook_id,
+            confirm=args.confirm,
             engine=args.engine,
             workspace_dir=args.workspace,
         )
@@ -294,6 +319,57 @@ async def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
                 workspace_dir=args.workspace,
             )
         raise ValueError(f"Unknown artifacts action: {act}")
+    if cmd == "chat":
+        c_act = args.chat_action
+        if c_act == "settings":
+            return await notebook_chat(
+                action="settings",
+                notebook_id=args.notebook_id,
+                workspace_dir=args.workspace,
+            )
+        if c_act == "configure":
+            return await notebook_chat(
+                action="configure",
+                goal=args.goal,
+                response_length=args.response_length,
+                custom_prompt=args.custom_prompt,
+                notebook_id=args.notebook_id,
+                workspace_dir=args.workspace,
+            )
+        if c_act == "history":
+            return await notebook_chat(
+                action="history",
+                limit=args.limit,
+                conversation_id=args.conversation_id,
+                notebook_id=args.notebook_id,
+                workspace_dir=args.workspace,
+            )
+        if c_act == "export":
+            return await notebook_chat(
+                action="export",
+                limit=args.limit,
+                conversation_id=args.conversation_id,
+                output_path=args.output_path,
+                title=args.title,
+                notebook_id=args.notebook_id,
+                workspace_dir=args.workspace,
+            )
+        if c_act == "delete":
+            return await notebook_chat(
+                action="delete_conversation",
+                conversation_id=args.conversation_id,
+                confirm=args.confirm,
+                notebook_id=args.notebook_id,
+                workspace_dir=args.workspace,
+            )
+        raise ValueError(f"Unknown chat action: {c_act}")
+    if cmd == "sync-drive":
+        return await notebook_sync_drive(
+            apply=args.apply,
+            source_ids=args.source_ids,
+            notebook_id=args.notebook_id,
+            workspace_dir=args.workspace,
+        )
     if cmd == "notes":
         return await notebook_notes(
             action=args.action,
@@ -497,12 +573,31 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     # query
-    p_query = sub.add_parser("query", help="Ask a grounded question against a notebook.")
+    p_query = sub.add_parser("query", help="Ask a grounded question against one or up to 5 notebooks.")
     p_query.add_argument("question", help="Question to ask.")
     p_query.add_argument("-n", "--notebook-id", default=None, help="Notebook ID or alias.")
+    p_query.add_argument(
+        "--notebooks",
+        default=None,
+        help="Comma-separated list of up to 5 notebook IDs or aliases for concurrent cross-query.",
+    )
     p_query.add_argument("-c", "--conversation-id", default=None, help="Follow-up conversation ID.")
     p_query.add_argument("--save-as-note", action="store_true", help="Save answer as a note.")
     p_query.add_argument("--note-title", default=None, help="Title when saving as a note.")
+
+    # delete
+    p_del = sub.add_parser("delete", help="Permanently delete one or more notebooks (requires --confirm).")
+    p_del.add_argument("notebook_ids", nargs="+", help="Notebook IDs to delete.")
+    p_del.add_argument("--confirm", action="store_true", help="Confirm permanent deletion.")
+
+    # delete-sources
+    p_delsrc = sub.add_parser(
+        "delete-sources",
+        help="Permanently delete one or more sources from a notebook (requires --confirm).",
+    )
+    p_delsrc.add_argument("source_ids", nargs="+", help="Source IDs to delete.")
+    p_delsrc.add_argument("--confirm", action="store_true", help="Confirm permanent deletion.")
+    p_delsrc.add_argument("-n", "--notebook-id", default=None, help="Notebook ID or alias.")
 
     # search
     p_search = sub.add_parser("search", help="Search indexed passages across notebook sources.")
@@ -661,6 +756,80 @@ def build_parser() -> argparse.ArgumentParser:
     p_art_del.add_argument("artifact_id", help="Artifact ID to delete.")
     p_art_del.add_argument("--confirm", action="store_true", help="Confirm permanent deletion.")
     p_art_del.add_argument("-n", "--notebook-id", default=None, help="Notebook ID or alias.")
+
+    # chat
+    p_chat = sub.add_parser(
+        "chat",
+        help="Manage notebook chat persona/settings, history, Markdown export, and conversation deletion.",
+    )
+    chat_sub = p_chat.add_subparsers(dest="chat_action", required=True)
+
+    p_chat_set = chat_sub.add_parser("settings", help="Read current chat persona and response settings.")
+    p_chat_set.add_argument("-n", "--notebook-id", default=None, help="Notebook ID or alias.")
+
+    p_chat_cfg = chat_sub.add_parser("configure", help="Configure chat goal/persona and response length.")
+    p_chat_cfg.add_argument(
+        "--goal",
+        default=None,
+        choices=["default", "custom", "learning_guide"],
+        help="Chat goal/persona preset.",
+    )
+    p_chat_cfg.add_argument(
+        "--response-length",
+        default=None,
+        choices=["default", "shorter", "longer"],
+        help="Response verbosity.",
+    )
+    p_chat_cfg.add_argument(
+        "--custom-prompt",
+        default=None,
+        help="Custom persona prompt (required when --goal custom).",
+    )
+    p_chat_cfg.add_argument("-n", "--notebook-id", default=None, help="Notebook ID or alias.")
+
+    p_chat_hist = chat_sub.add_parser("history", help="Fetch Q&A conversation history.")
+    p_chat_hist.add_argument("-l", "--limit", type=int, default=100, help="Max turns to fetch.")
+    p_chat_hist.add_argument("-c", "--conversation-id", default=None, help="Specific conversation ID.")
+    p_chat_hist.add_argument("-n", "--notebook-id", default=None, help="Notebook ID or alias.")
+
+    p_chat_exp = chat_sub.add_parser("export", help="Export chat history as Markdown.")
+    p_chat_exp.add_argument(
+        "-o",
+        "--output-path",
+        default=None,
+        help="Optional workspace file path to write the Markdown transcript.",
+    )
+    p_chat_exp.add_argument("-t", "--title", default=None, help="Optional Markdown heading title.")
+    p_chat_exp.add_argument("-l", "--limit", type=int, default=100, help="Max turns to export.")
+    p_chat_exp.add_argument("-c", "--conversation-id", default=None, help="Specific conversation ID.")
+    p_chat_exp.add_argument("-n", "--notebook-id", default=None, help="Notebook ID or alias.")
+
+    p_chat_del = chat_sub.add_parser(
+        "delete",
+        help="Permanently delete a chat conversation (requires --confirm).",
+    )
+    p_chat_del.add_argument("conversation_id", help="Conversation ID to delete.")
+    p_chat_del.add_argument("--confirm", action="store_true", help="Confirm permanent deletion.")
+    p_chat_del.add_argument("-n", "--notebook-id", default=None, help="Notebook ID or alias.")
+
+    # sync-drive
+    p_drive = sub.add_parser(
+        "sync-drive",
+        help="Preview stale Google Drive sources or refresh them with --apply.",
+    )
+    p_drive.add_argument(
+        "--apply",
+        action="store_true",
+        help="Refresh stale Google Drive sources (default is read-only preview).",
+    )
+    p_drive.add_argument(
+        "--source-id",
+        action="append",
+        dest="source_ids",
+        default=None,
+        help="Target specific source ID(s) (repeatable).",
+    )
+    p_drive.add_argument("-n", "--notebook-id", default=None, help="Notebook ID or alias.")
 
     # notes
     p_notes = sub.add_parser("notes", help="Manage persistent notes in a notebook.")

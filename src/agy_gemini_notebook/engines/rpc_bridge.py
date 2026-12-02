@@ -162,6 +162,93 @@ _ARTIFACT_KIND_ALIASES: dict[str, str] = {
     "blog_post": "report",
 }
 
+_DRIVE_SOURCE_KINDS: frozenset[str] = frozenset(
+    {
+        "google_docs",
+        "google_slides",
+        "google_spreadsheet",
+        "google_drive",
+        "google_drive_audio",
+        "google_drive_video",
+        "gdrive",
+    }
+)
+
+
+def _is_drive_source(src: Any) -> bool:
+    """Return True if a source object/dict represents a Google Drive source."""
+    if isinstance(src, dict):
+        if src.get("driveDocumentId") or src.get("drive_document_id"):
+            return True
+        raw_kind = src.get("kind")
+    else:
+        if getattr(src, "drive_document_id", None) or getattr(src, "driveDocumentId", None):
+            return True
+        raw_kind = getattr(src, "kind", None)
+
+    if raw_kind is None:
+        return False
+    kind_val = getattr(raw_kind, "value", raw_kind)
+    return str(kind_val).strip().lower() in _DRIVE_SOURCE_KINDS
+
+
+def _serialize_chat_settings(settings: Any) -> dict[str, Any]:
+    """Normalize a `ChatSettings` object (or dict) into a JSON-serializable dict."""
+    if isinstance(settings, dict):
+        raw_goal = settings.get("goal", "default")
+        raw_len = settings.get("responseLength", settings.get("response_length", "default"))
+        custom_prompt = settings.get("customPrompt", settings.get("custom_prompt"))
+    else:
+        raw_goal = getattr(settings, "goal", "default")
+        raw_len = getattr(settings, "response_length", "default")
+        custom_prompt = getattr(settings, "custom_prompt", None)
+
+    goal_str = getattr(raw_goal, "name", str(raw_goal)).lower() if raw_goal is not None else "default"
+    len_str = getattr(raw_len, "name", str(raw_len)).lower() if raw_len is not None else "default"
+    return {
+        "goal": goal_str,
+        "responseLength": len_str,
+        "customPrompt": custom_prompt,
+    }
+
+
+def _format_chat_markdown(
+    notebook_id: str,
+    conversation_id: str | None,
+    turns: list[dict[str, Any]],
+    title: str | None = None,
+) -> str:
+    """Format notebook Q&A turns into a clean Markdown transcript."""
+    heading = (title or "").strip() or f"Notebook Chat Transcript ({notebook_id})"
+    lines = [
+        f"# {heading}",
+        "",
+        f"- **Notebook ID:** `{notebook_id}`",
+        f"- **Conversation ID:** `{conversation_id or 'latest'}`",
+        f"- **Turns:** {len(turns)}",
+        "",
+    ]
+    if not turns:
+        lines.append("_No conversation turns found._")
+        return "\n".join(lines) + "\n"
+
+    for turn in turns:
+        lines.extend(
+            [
+                f"## Turn {turn['turn']}",
+                "",
+                "**Question:**",
+                "",
+                str(turn["question"]),
+                "",
+                "**Answer:**",
+                "",
+                str(turn["answer"]),
+                "",
+            ]
+        )
+    return "\n".join(lines)
+
 
 def _normalize_artifact_kind(artifact_type: str) -> str:
     """Normalize an artifact type string and resolve common aliases."""
@@ -1639,3 +1726,371 @@ class NotebookRpcBridge:
             raise ValueError(
                 f"Unsupported note action '{action}'. Expected 'list', 'get', 'create', 'update', or 'delete'."
             )
+
+    # -------------------------------------------------------------------------
+    # Chat Management (`client.chat`: Settings, Configure, History, Export, Delete)
+    # -------------------------------------------------------------------------
+
+    @staticmethod
+    def _validate_history_params(
+        limit: int,
+        conversation_id: str | None,
+    ) -> tuple[int, str | None]:
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("`limit` must be a positive integer (>= 1).")
+        clean_cid = (
+            extract_and_validate_resource_id(conversation_id, "conversation_id")
+            if conversation_id and conversation_id.strip()
+            else None
+        )
+        return limit, clean_cid
+
+    @staticmethod
+    async def _fetch_chat_turns(
+        client: Any,
+        notebook_id: str,
+        limit: int,
+        clean_cid: str | None,
+    ) -> tuple[str | None, list[dict[str, Any]]]:
+        resolved_cid = clean_cid
+        if resolved_cid is None and hasattr(client.chat, "get_conversation_id"):
+            with suppress(Exception):
+                resolved_cid = await client.chat.get_conversation_id(notebook_id)
+        qa_pairs = await client.chat.get_history(
+            notebook_id,
+            limit=limit,
+            conversation_id=resolved_cid,
+        )
+        turns = [
+            {
+                "turn": idx,
+                "question": str(q),
+                "answer": str(a),
+            }
+            for idx, (q, a) in enumerate(qa_pairs or [], start=1)
+        ]
+        return resolved_cid, turns
+
+    async def get_chat_settings(self, notebook_id: str) -> dict[str, Any]:
+        """Read the current chat persona/goal and response-length settings for a notebook."""
+        async with self._open_client() as client:
+            settings = await client.chat.get_settings(notebook_id)
+            return {
+                "notebookId": notebook_id,
+                "settings": _serialize_chat_settings(settings),
+                "engine": "rpc_bridge",
+            }
+
+    async def configure_chat(
+        self,
+        notebook_id: str,
+        goal: str | None = None,
+        response_length: str | None = None,
+        custom_prompt: str | None = None,
+    ) -> dict[str, Any]:
+        """Configure chat persona/goal and response length with partial-update preservation."""
+        from notebooklm import ChatGoal, ChatResponseLength
+
+        cleaned_prompt = (
+            custom_prompt.strip()
+            if isinstance(custom_prompt, str) and custom_prompt.strip()
+            else None
+        )
+        parsed_goal = (
+            _resolve_enum_member(ChatGoal, goal, "goal")
+            if goal is not None and str(goal).strip()
+            else None
+        )
+        parsed_length = (
+            _resolve_enum_member(ChatResponseLength, response_length, "response_length")
+            if response_length is not None and str(response_length).strip()
+            else None
+        )
+
+        if parsed_goal == ChatGoal.CUSTOM and not cleaned_prompt:
+            raise ValueError("`custom_prompt` is required when `goal` is 'custom'.")
+        if parsed_goal in (ChatGoal.DEFAULT, ChatGoal.LEARNING_GUIDE) and cleaned_prompt:
+            raise ValueError(
+                "`custom_prompt` is only supported when `goal` is 'custom' (or omitted)."
+            )
+
+        async with self._open_client() as client:
+            if parsed_goal is None and parsed_length is None and cleaned_prompt is None:
+                # Bare reset to defaults
+                write_goal = ChatGoal.DEFAULT
+                write_length = ChatResponseLength.DEFAULT
+                write_prompt: str | None = None
+            elif (parsed_goal is not None or cleaned_prompt is not None) and parsed_length is not None:
+                # Complete block provided; no merge read needed
+                write_goal = parsed_goal or ChatGoal.CUSTOM
+                write_length = parsed_length
+                write_prompt = cleaned_prompt if write_goal == ChatGoal.CUSTOM else None
+            else:
+                # Partial update: preserve the omitted field because server overwrites the full block
+                current = await client.chat.get_settings(notebook_id)
+                cur_goal = _resolve_enum_member(ChatGoal, getattr(current, "goal", ChatGoal.DEFAULT), "goal")
+                cur_len = _resolve_enum_member(
+                    ChatResponseLength,
+                    getattr(current, "response_length", ChatResponseLength.DEFAULT),
+                    "response_length",
+                )
+                cur_prompt = getattr(current, "custom_prompt", None)
+
+                if parsed_length is not None:
+                    write_goal = cur_goal
+                    write_prompt = cur_prompt if cur_goal == ChatGoal.CUSTOM else None
+                    write_length = parsed_length
+                else:
+                    write_goal = parsed_goal or ChatGoal.CUSTOM
+                    write_length = cur_len
+                    write_prompt = cleaned_prompt if write_goal == ChatGoal.CUSTOM else None
+
+            await client.chat.configure(
+                notebook_id,
+                goal=write_goal,
+                response_length=write_length,
+                custom_prompt=write_prompt,
+            )
+            return {
+                "status": "configured",
+                "notebookId": notebook_id,
+                "settings": {
+                    "goal": write_goal.name.lower(),
+                    "responseLength": write_length.name.lower(),
+                    "customPrompt": write_prompt,
+                },
+                "engine": "rpc_bridge",
+            }
+
+    async def get_chat_history(
+        self,
+        notebook_id: str,
+        limit: int = 100,
+        conversation_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Fetch Q&A conversation turns for a notebook."""
+        valid_limit, clean_cid = self._validate_history_params(limit, conversation_id)
+        async with self._open_client() as client:
+            resolved_cid, turns = await self._fetch_chat_turns(
+                client,
+                notebook_id,
+                valid_limit,
+                clean_cid,
+            )
+            return {
+                "notebookId": notebook_id,
+                "conversationId": resolved_cid,
+                "count": len(turns),
+                "turns": turns,
+                "engine": "rpc_bridge",
+            }
+
+    async def export_chat_markdown(
+        self,
+        notebook_id: str,
+        limit: int = 100,
+        conversation_id: str | None = None,
+        output_path: str | Path | None = None,
+        title: str | None = None,
+        workspace_dir: str | Path | None = None,
+    ) -> dict[str, Any]:
+        """Export chat Q&A history as Markdown, optionally writing inside the workspace."""
+        dest: Path | None = None
+        if output_path is not None and str(output_path).strip():
+            dest = validate_workspace_output_path(
+                output_path,
+                workspace_dir=workspace_dir,
+                create_parents=False,
+            )
+        valid_limit, clean_cid = self._validate_history_params(limit, conversation_id)
+
+        async with self._open_client() as client:
+            resolved_cid, turns = await self._fetch_chat_turns(
+                client,
+                notebook_id,
+                valid_limit,
+                clean_cid,
+            )
+            resolved_title = title
+            if not resolved_title and hasattr(client.notebooks, "get"):
+                with suppress(Exception):
+                    nb = await client.notebooks.get(notebook_id)
+                    nb_title = getattr(nb, "title", None)
+                    if nb_title:
+                        resolved_title = f"{nb_title} — Chat Transcript"
+
+        markdown = _format_chat_markdown(
+            notebook_id,
+            resolved_cid,
+            turns,
+            title=resolved_title,
+        )
+        if dest is not None:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(markdown, encoding="utf-8")
+
+        result: dict[str, Any] = {
+            "status": "exported",
+            "notebookId": notebook_id,
+            "conversationId": resolved_cid,
+            "count": len(turns),
+            "markdown": markdown,
+            "engine": "rpc_bridge",
+        }
+        if dest is not None:
+            result["outputPath"] = str(dest)
+        return result
+
+    async def delete_chat_conversation(
+        self,
+        notebook_id: str,
+        conversation_id: str,
+    ) -> dict[str, Any]:
+        """Delete a server-side chat conversation from a notebook."""
+        clean_cid = extract_and_validate_resource_id(conversation_id, "conversation_id")
+        async with self._open_client() as client:
+            await client.chat.delete_conversation(notebook_id, clean_cid)
+            return {
+                "status": "deleted",
+                "notebookId": notebook_id,
+                "deletedConversationId": clean_cid,
+                "engine": "rpc_bridge",
+            }
+
+    # -------------------------------------------------------------------------
+    # Google Drive Freshness & Resync (`client.sources`)
+    # -------------------------------------------------------------------------
+
+    async def sync_drive_sources(
+        self,
+        notebook_id: str,
+        source_ids: list[str] | None = None,
+        apply: bool = False,
+    ) -> dict[str, Any]:
+        """Check Google Drive source freshness and optionally refresh stale sources."""
+        clean_target_ids: list[str] | None = None
+        if source_ids is not None:
+            seen: set[str] = set()
+            clean_target_ids = []
+            for raw_sid in source_ids:
+                sid = extract_and_validate_resource_id(str(raw_sid), "source_id")
+                if sid not in seen:
+                    seen.add(sid)
+                    clean_target_ids.append(sid)
+
+        async with self._open_client() as client:
+            all_sources = await client.sources.list(notebook_id)
+            by_id: dict[str, Any] = {
+                str(getattr(s, "id", "")): s for s in (all_sources or []) if getattr(s, "id", None)
+            }
+
+            candidates: list[tuple[str, Any | None]] = []
+            if clean_target_ids is not None:
+                for sid in clean_target_ids:
+                    candidates.append((sid, by_id.get(sid)))
+            else:
+                for s in all_sources or []:
+                    if _is_drive_source(s):
+                        sid = str(getattr(s, "id", ""))
+                        if sid:
+                            candidates.append((sid, s))
+
+            results: list[dict[str, Any]] = []
+            fresh_count = 0
+            stale_ids: list[str] = []
+            refreshed_ids: list[str] = []
+            failed_count = 0
+
+            for sid, src in candidates:
+                if src is None:
+                    failed_count += 1
+                    results.append(
+                        {
+                            "sourceId": sid,
+                            "status": "not_found",
+                            "fresh": None,
+                            "stale": False,
+                            "refreshed": False,
+                            "error": "Source not found in notebook.",
+                        }
+                    )
+                    continue
+
+                meta = _serialize_source(src)
+                entry: dict[str, Any] = {
+                    "sourceId": meta.get("sourceId", sid),
+                    "title": meta.get("title", ""),
+                    "kind": meta.get("kind", "unknown"),
+                    "driveDocumentId": meta.get("driveDocumentId"),
+                    "fresh": None,
+                    "stale": False,
+                    "refreshed": False,
+                }
+
+                try:
+                    is_fresh = bool(await client.sources.check_freshness(notebook_id, sid))
+                except Exception as exc:  # noqa: BLE001
+                    failed_count += 1
+                    entry["status"] = "check_failed"
+                    entry["error"] = str(exc)
+                    results.append(entry)
+                    continue
+
+                entry["fresh"] = is_fresh
+                entry["stale"] = not is_fresh
+
+                if is_fresh:
+                    fresh_count += 1
+                    entry["status"] = "fresh"
+                    results.append(entry)
+                    continue
+
+                stale_ids.append(sid)
+                if not apply:
+                    entry["status"] = "stale"
+                    results.append(entry)
+                    continue
+
+                try:
+                    await client.sources.refresh(notebook_id, sid)
+                    entry["refreshed"] = True
+                    entry["status"] = "refreshed"
+                    refreshed_ids.append(sid)
+                except Exception as exc:  # noqa: BLE001
+                    failed_count += 1
+                    entry["status"] = "refresh_failed"
+                    entry["error"] = str(exc)
+                results.append(entry)
+
+        if not apply:
+            overall_status = "preview"
+        elif failed_count > 0 and not refreshed_ids:
+            overall_status = "error"
+        elif failed_count > 0:
+            overall_status = "partial"
+        elif refreshed_ids:
+            overall_status = "synced"
+        else:
+            overall_status = "up_to_date"
+
+        payload: dict[str, Any] = {
+            "status": overall_status,
+            "mode": "apply" if apply else "preview",
+            "apply": apply,
+            "notebookId": notebook_id,
+            "checkedCount": len(results),
+            "freshCount": fresh_count,
+            "staleCount": len(stale_ids),
+            "refreshedCount": len(refreshed_ids),
+            "failedCount": failed_count,
+            "staleSourceIds": stale_ids,
+            "refreshedSourceIds": refreshed_ids,
+            "sources": results,
+            "engine": "rpc_bridge",
+        }
+        if not apply and stale_ids:
+            payload["message"] = (
+                f"Found {len(stale_ids)} stale Google Drive source(s). "
+                "Re-run with `apply=True` (or `--apply`) to refresh them."
+            )
+        return payload

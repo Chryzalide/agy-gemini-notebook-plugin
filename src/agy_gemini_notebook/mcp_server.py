@@ -17,6 +17,7 @@ Unifies three complementary engines under a Tri-Engine Official-First architectu
 from __future__ import annotations
 
 import argparse
+import asyncio
 import inspect
 import json
 from typing import Any
@@ -67,6 +68,8 @@ mcp = FastMCP(
 
 
 SIDECAR_URI = "sidecar://gemini-notebook/notebook_context_panel/ui.html"
+MAX_CROSS_QUERY_NOTEBOOKS = 5
+CROSS_QUERY_CONCURRENCY = 3
 
 
 def _auth_error_response(exc: Exception, engine: str = "rpc_bridge") -> dict[str, Any]:
@@ -525,10 +528,13 @@ async def notebook_create(
 @mcp.tool()
 async def notebook_delete(
     notebook_ids: list[str],
+    confirm: bool = False,
     engine: str = "auto",
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Delete one or more Gemini Notebooks via GCP v1alpha `batchDelete` or RPC bridge."""
+    """Delete one or more Gemini Notebooks via GCP v1alpha `batchDelete` or RPC bridge (`confirm=True` required)."""
+    if not notebook_ids:
+        raise ValueError("`notebook_ids` must contain at least one notebook ID.")
     clean_ids = [_extract_notebook_id(nid) for nid in notebook_ids]
     selected_engine, bundle = resolve_engine_for_capability(
         OperationCapability.DELETE_NOTEBOOK,
@@ -537,6 +543,22 @@ async def notebook_delete(
     )
     if blocked := _limitation_if_blocked(selected_engine, OperationCapability.DELETE_NOTEBOOK, bundle):
         return blocked
+
+    if not confirm:
+        return {
+            "status": "confirmation_required",
+            "action": "delete_notebooks",
+            "targets": clean_ids,
+            "notebook_ids": clean_ids,
+            "message": (
+                "Deleting one or more notebooks is permanent. "
+                "Re-run with `confirm=True` to proceed."
+            ),
+            "engine": selected_engine,
+            "compliance_status": COMPLIANCE_BY_ENGINE.get(
+                selected_engine, "unofficial_rpc_grey_area"
+            ),
+        }
 
     try:
         if selected_engine == "gcp_enterprise_rest":
@@ -803,10 +825,14 @@ async def notebook_add_source(
 async def notebook_delete_sources(
     source_ids: list[str],
     notebook_id: str | None = None,
+    confirm: bool = False,
     engine: str = "auto",
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Delete one or more sources from a Gemini Notebook (GCP Enterprise or RPC bridge)."""
+    """Delete one or more sources from a Gemini Notebook (`confirm=True` required)."""
+    if not source_ids:
+        raise ValueError("`source_ids` must contain at least one source ID.")
+    clean_source_ids = [extract_and_validate_resource_id(sid, "source_id") for sid in source_ids]
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
     selected_engine, bundle = resolve_engine_for_capability(
         OperationCapability.DELETE_SOURCES,
@@ -816,20 +842,37 @@ async def notebook_delete_sources(
     if blocked := _limitation_if_blocked(selected_engine, OperationCapability.DELETE_SOURCES, bundle):
         return blocked
 
+    if not confirm:
+        return {
+            "status": "confirmation_required",
+            "action": "delete_sources",
+            "notebook_id": target_id,
+            "targets": clean_source_ids,
+            "source_ids": clean_source_ids,
+            "message": (
+                "Deleting sources from a notebook is permanent. "
+                "Re-run with `confirm=True` to proceed."
+            ),
+            "engine": selected_engine,
+            "compliance_status": COMPLIANCE_BY_ENGINE.get(
+                selected_engine, "unofficial_rpc_grey_area"
+            ),
+        }
+
     try:
         if selected_engine == "gcp_enterprise_rest":
             res = await bundle.enterprise.batch_delete_sources(
                 notebook_id=target_id,
-                source_ids=source_ids,
+                source_ids=clean_source_ids,
             )
             return {
                 "engine": "gcp_enterprise_rest",
                 "compliance_status": "official_google_cloud_api",
                 "notebookId": target_id,
-                "deletedSourceIds": source_ids,
+                "deletedSourceIds": clean_source_ids,
                 "result": res,
             }
-        res = await bundle.rpc.delete_sources(notebook_id=target_id, source_ids=source_ids)
+        res = await bundle.rpc.delete_sources(notebook_id=target_id, source_ids=clean_source_ids)
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
         return res
     except NotebookAuthRequiredError as exc:
@@ -906,36 +949,17 @@ async def notebook_get_source_text(
 # =============================================================================
 
 
-@mcp.tool()
-async def notebook_query(
+async def _execute_single_notebook_query(
+    bundle: EngineBundle,
+    selected_engine: str,
+    target_id: str,
     question: str,
-    notebook_id: str | None = None,
-    source_ids: list[str] | None = None,
-    conversation_id: str | None = None,
-    save_as_note: bool = False,
-    note_title: str | None = None,
-    engine: str = "auto",
-    workspace_dir: str | None = None,
+    source_ids: list[str] | None,
+    conversation_id: str | None,
+    save_as_note: bool,
+    note_title: str | None,
 ) -> dict[str, Any]:
-    """Ask a grounded question against a Gemini Notebook and receive answer + inline citations.
-
-    Automatically filters to `active_source_ids` in `.agents/notebook.json` if `source_ids`
-    is not explicitly passed. Supports multi-turn follow-ups via `conversation_id` and
-    persisting the cited answer as a notebook note via `save_as_note=True`.
-    """
-    target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
-    binding = load_workspace_binding(workspace_dir)
-    if source_ids is None and binding and binding.notebook_id == target_id and binding.active_source_ids:
-        source_ids = binding.active_source_ids
-
-    selected_engine, bundle = resolve_engine_for_capability(
-        OperationCapability.QUERY_NOTEBOOK,
-        engine=engine,
-        workspace_dir=workspace_dir,
-    )
-    if blocked := _limitation_if_blocked(selected_engine, OperationCapability.QUERY_NOTEBOOK, bundle):
-        return blocked
-
+    """Execute a grounded query against a single resolved notebook using `bundle`."""
     if selected_engine == "gcp_enterprise_rest" and bundle.enterprise.engine_id:
         res = await bundle.enterprise.query_enterprise(
             question=question,
@@ -972,6 +996,148 @@ async def notebook_query(
         )
     res.setdefault("compliance_status", "unofficial_rpc_grey_area")
     return res
+
+
+@mcp.tool()
+async def notebook_query(
+    question: str,
+    notebook_id: str | None = None,
+    notebook_ids: list[str] | None = None,
+    source_ids: list[str] | None = None,
+    conversation_id: str | None = None,
+    save_as_note: bool = False,
+    note_title: str | None = None,
+    engine: str = "auto",
+    workspace_dir: str | None = None,
+) -> dict[str, Any]:
+    """Ask a grounded question against one or up to 5 Gemini Notebooks concurrently.
+
+    - Single-notebook mode (default): uses `notebook_id` (or `.agents/notebook.json`),
+      automatically filters to `active_source_ids` if `source_ids` is omitted, and
+      supports `conversation_id` follow-ups and `save_as_note=True`.
+    - Cross-notebook mode (`notebook_ids=[...]`): accepts up to 5 notebook IDs or
+      workspace aliases, queries them concurrently (`Semaphore(3)`) with per-notebook
+      error isolation, and returns `{"mode": "cross_notebook", "results": [...]}`.
+    """
+    binding = load_workspace_binding(workspace_dir)
+
+    if notebook_ids is not None:
+        raw_items = [str(item).strip() for item in notebook_ids if str(item).strip()]
+        if not raw_items:
+            raise ValueError(
+                "`notebook_ids` must contain between 1 and 5 notebook IDs or aliases."
+            )
+        if len(raw_items) > MAX_CROSS_QUERY_NOTEBOOKS:
+            raise ValueError(
+                f"Cross-notebook query supports at most {MAX_CROSS_QUERY_NOTEBOOKS} "
+                f"notebooks per call (got {len(raw_items)})."
+            )
+
+        resolved_targets: list[tuple[str, str]] = []
+        seen_ids: set[str] = set()
+        for raw_target in raw_items:
+            nid = _resolve_notebook_id(raw_target, workspace_dir=workspace_dir)
+            if nid not in seen_ids:
+                seen_ids.add(nid)
+                resolved_targets.append((raw_target, nid))
+
+        selected_engine, bundle = resolve_engine_for_capability(
+            OperationCapability.QUERY_NOTEBOOK,
+            engine=engine,
+            workspace_dir=workspace_dir,
+        )
+        if blocked := _limitation_if_blocked(selected_engine, OperationCapability.QUERY_NOTEBOOK, bundle):
+            return blocked
+
+        sem = asyncio.Semaphore(CROSS_QUERY_CONCURRENCY)
+
+        async def _run_cross_item(raw_target: str, resolved_nid: str) -> dict[str, Any]:
+            async with sem:
+                nb_source_ids = (
+                    binding.active_source_ids
+                    if (binding and binding.notebook_id == resolved_nid and binding.active_source_ids)
+                    else None
+                )
+                try:
+                    item_res = await _execute_single_notebook_query(
+                        bundle=bundle,
+                        selected_engine=selected_engine,
+                        target_id=resolved_nid,
+                        question=question,
+                        source_ids=nb_source_ids,
+                        conversation_id=None,
+                        save_as_note=save_as_note,
+                        note_title=note_title,
+                    )
+                    item_res["target"] = raw_target
+                    item_res["notebook_id"] = resolved_nid
+                    return item_res
+                except Exception as exc:  # noqa: BLE001
+                    return {
+                        "target": raw_target,
+                        "notebook_id": resolved_nid,
+                        "status": "error",
+                        "engine": selected_engine,
+                        "error": str(exc),
+                    }
+
+        results = list(
+            await asyncio.gather(
+                *(_run_cross_item(raw_t, nid) for raw_t, nid in resolved_targets)
+            )
+        )
+        failure_statuses = {
+            "error",
+            "auth_required",
+            "rpc_unavailable",
+            "official_api_error",
+            "official_api_limitation",
+        }
+        failed_count = sum(1 for item in results if item.get("status") in failure_statuses)
+        succeeded_count = len(results) - failed_count
+        if failed_count == 0:
+            overall_status = "ok"
+        elif succeeded_count > 0:
+            overall_status = "partial"
+        else:
+            overall_status = "error"
+
+        return {
+            "status": overall_status,
+            "mode": "cross_notebook",
+            "engine": selected_engine,
+            "compliance_status": COMPLIANCE_BY_ENGINE.get(
+                selected_engine, "unofficial_rpc_grey_area"
+            ),
+            "question": question,
+            "notebook_count": len(results),
+            "succeeded_count": succeeded_count,
+            "failed_count": failed_count,
+            "results": results,
+        }
+
+    target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
+    if source_ids is None and binding and binding.notebook_id == target_id and binding.active_source_ids:
+        source_ids = binding.active_source_ids
+
+    selected_engine, bundle = resolve_engine_for_capability(
+        OperationCapability.QUERY_NOTEBOOK,
+        engine=engine,
+        workspace_dir=workspace_dir,
+    )
+    if blocked := _limitation_if_blocked(selected_engine, OperationCapability.QUERY_NOTEBOOK, bundle):
+        return blocked
+
+    return await _execute_single_notebook_query(
+        bundle=bundle,
+        selected_engine=selected_engine,
+        target_id=target_id,
+        question=question,
+        source_ids=source_ids,
+        conversation_id=conversation_id,
+        save_as_note=save_as_note,
+        note_title=note_title,
+    )
 
 
 # =============================================================================
@@ -1290,6 +1456,7 @@ async def notebook_artifacts(
                     "action": "delete_artifact",
                     "notebook_id": target_id,
                     "artifact_id": clean_aid,
+                    "targets": [clean_aid],
                     "message": (
                         "Deleting a Studio artifact is permanent. "
                         "Re-run with `confirm=True` to proceed."
@@ -1335,6 +1502,137 @@ async def notebook_notes(
             title=title,
             content=content,
             note_id=note_id,
+        )
+        res.setdefault("compliance_status", "unofficial_rpc_grey_area")
+        return res
+    except NotebookAuthRequiredError as exc:
+        return _auth_error_response(exc, "rpc_bridge")
+
+
+@mcp.tool()
+async def notebook_chat(
+    action: str = "settings",
+    goal: str | None = None,
+    response_length: str | None = None,
+    custom_prompt: str | None = None,
+    limit: int = 100,
+    conversation_id: str | None = None,
+    output_path: str | None = None,
+    title: str | None = None,
+    confirm: bool = False,
+    notebook_id: str | None = None,
+    workspace_dir: str | None = None,
+) -> dict[str, Any]:
+    """Manage notebook chat persona/settings, history, Markdown export, and conversation deletion (`confirm=True` required)."""
+    raw_action = (action or "settings").lower().strip().replace("-", "_")
+    action_aliases = {
+        "settings": "settings",
+        "get_settings": "settings",
+        "configure": "configure",
+        "history": "history",
+        "get_history": "history",
+        "export": "export",
+        "export_markdown": "export",
+        "delete_conversation": "delete_conversation",
+        "delete": "delete_conversation",
+    }
+    act = action_aliases.get(raw_action)
+    if act is None:
+        raise ValueError(
+            f"Unsupported chat action '{action}'. Expected one of: "
+            "'settings', 'configure', 'history', 'export', 'delete_conversation'."
+        )
+
+    target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
+    selected_engine, bundle = resolve_engine_for_capability(
+        OperationCapability.MANAGE_CHAT,
+        engine="auto",
+        workspace_dir=workspace_dir,
+    )
+    if blocked := _limitation_if_blocked(selected_engine, OperationCapability.MANAGE_CHAT, bundle):
+        return blocked
+
+    try:
+        if act == "settings":
+            res = await bundle.rpc.get_chat_settings(notebook_id=target_id)
+        elif act == "configure":
+            res = await bundle.rpc.configure_chat(
+                notebook_id=target_id,
+                goal=goal,
+                response_length=response_length,
+                custom_prompt=custom_prompt,
+            )
+        elif act == "history":
+            res = await bundle.rpc.get_chat_history(
+                notebook_id=target_id,
+                limit=limit,
+                conversation_id=conversation_id,
+            )
+        elif act == "export":
+            res = await bundle.rpc.export_chat_markdown(
+                notebook_id=target_id,
+                limit=limit,
+                conversation_id=conversation_id,
+                output_path=output_path,
+                title=title,
+                workspace_dir=workspace_dir,
+            )
+        else:
+            if not conversation_id or not conversation_id.strip():
+                raise ValueError(
+                    "`conversation_id` is required when `action == 'delete_conversation'`."
+                )
+            clean_cid = extract_and_validate_resource_id(conversation_id, "conversation_id")
+            if not confirm:
+                return {
+                    "status": "confirmation_required",
+                    "action": "delete_conversation",
+                    "notebook_id": target_id,
+                    "conversation_id": clean_cid,
+                    "targets": [clean_cid],
+                    "message": (
+                        "Deleting a chat conversation is permanent. "
+                        "Re-run with `confirm=True` to proceed."
+                    ),
+                    "engine": selected_engine,
+                    "compliance_status": COMPLIANCE_BY_ENGINE.get(
+                        selected_engine, "unofficial_rpc_grey_area"
+                    ),
+                }
+            res = await bundle.rpc.delete_chat_conversation(
+                notebook_id=target_id,
+                conversation_id=clean_cid,
+            )
+        res.setdefault("compliance_status", "unofficial_rpc_grey_area")
+        return res
+    except NotebookAuthRequiredError as exc:
+        return _auth_error_response(exc, "rpc_bridge")
+
+
+@mcp.tool()
+async def notebook_sync_drive(
+    apply: bool = False,
+    source_ids: list[str] | None = None,
+    notebook_id: str | None = None,
+    workspace_dir: str | None = None,
+) -> dict[str, Any]:
+    """Check Google Drive source freshness (`apply=False` preview) and optionally refresh stale sources (`apply=True`)."""
+    target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
+    selected_engine, bundle = resolve_engine_for_capability(
+        OperationCapability.SYNC_DRIVE_SOURCES,
+        engine="auto",
+        workspace_dir=workspace_dir,
+    )
+    if blocked := _limitation_if_blocked(
+        selected_engine, OperationCapability.SYNC_DRIVE_SOURCES, bundle
+    ):
+        return blocked
+
+    try:
+        res = await bundle.rpc.sync_drive_sources(
+            notebook_id=target_id,
+            source_ids=source_ids,
+            apply=apply,
         )
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
         return res
