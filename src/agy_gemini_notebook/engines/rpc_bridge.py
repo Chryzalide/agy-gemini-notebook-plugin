@@ -18,12 +18,26 @@ import asyncio
 import os
 import shutil
 import sys
+import tempfile
 import webbrowser
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
+from agy_gemini_notebook.auth_store import (
+    KEYRING_SERVICE_NAME,
+    describe_keyring_backend,
+    ephemeral_storage_file,
+    has_keyring_secret,
+    keyring_username,
+    normalize_profile_name,
+    read_keyring_secret,
+    resolve_storage_backend,
+    secure_storage_permissions,
+    secure_unlink_file,
+    write_keyring_secret,
+)
 from agy_gemini_notebook.config import (
     PluginConfig,
     extract_and_validate_resource_id,
@@ -51,13 +65,7 @@ ALLOWED_COOKIE_BROWSERS: frozenset[str] = frozenset(
 
 def _secure_storage_permissions(storage_file: Path, base_dir: Path) -> None:
     """Enforce owner-only directory (`0o700`) and file (`0o600`) permissions on session cookie storage."""
-    for d in (base_dir, base_dir / "profiles", storage_file.parent):
-        with suppress(OSError):
-            if d.is_dir():
-                os.chmod(d, 0o700)
-    with suppress(OSError):
-        if storage_file.is_file():
-            os.chmod(storage_file, 0o600)
+    secure_storage_permissions(storage_file, base_dir=base_dir)
 
 COMPLIANCE_NOTICE = (
     "Compliance & Terms of Service Notice (Tri-Engine Official-First): "
@@ -325,10 +333,24 @@ class NotebookRpcBridge:
         config: PluginConfig | None = None,
         profile: str | None = None,
         storage_path: str | None = None,
+        storage_backend: str | None = None,
     ) -> None:
+        self._explicit_config_backend = (
+            config.notebooklm_storage_backend if config is not None else None
+        )
         self.config = config or PluginConfig()
         self.profile = profile or self.config.notebooklm_profile
         self.storage_path = storage_path or self.config.notebooklm_storage_path
+        self._storage_backend = storage_backend
+
+    @property
+    def effective_storage_backend(self) -> str:
+        """Return the validated Engine 2 credential storage backend (`'file'` or `'keyring'`)."""
+        if self._storage_backend is not None:
+            return resolve_storage_backend(self._storage_backend)
+        if self._explicit_config_backend is not None:
+            return resolve_storage_backend(self._explicit_config_backend)
+        return resolve_storage_backend()
 
     @staticmethod
     def is_available() -> bool:
@@ -372,9 +394,15 @@ class NotebookRpcBridge:
         return None
 
     def has_saved_session(self) -> bool:
-        """Check whether a saved `notebooklm` authentication state exists on disk or in env."""
+        """Check whether a saved `notebooklm` authentication state exists in env, keyring, or on disk."""
         if os.environ.get("NOTEBOOKLM_AUTH_JSON"):
             return True
+        try:
+            backend = self.effective_storage_backend
+        except ValueError:
+            return False
+        if backend == "keyring" and not self.storage_path:
+            return has_keyring_secret(self.profile)
         if not self.is_available() and not self.storage_path:
             return False
         return self.resolve_storage_path() is not None
@@ -473,10 +501,27 @@ class NotebookRpcBridge:
                 "Install it with `pip install -e '.[rpc]'`."
             )
 
-        prof = extract_and_validate_resource_id(self.profile or "default", "profile")
-        fallback_storage = FALLBACK_AUTH_DIR / "profiles" / prof / "storage_state.json"
-        fallback_storage.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        _secure_storage_permissions(fallback_storage, FALLBACK_AUTH_DIR)
+        prof = normalize_profile_name(self.profile)
+        backend = self.effective_storage_backend
+        if backend == "keyring":
+            kr_info = describe_keyring_backend()
+            if not kr_info.get("available"):
+                raise RuntimeError(
+                    kr_info.get("error")
+                    or "NOTEBOOKLM_STORAGE_BACKEND=keyring is enabled, but no usable OS keyring is available."
+                )
+
+        ephemeral_login_dir: Path | None = None
+        if backend == "keyring":
+            ephemeral_login_dir = Path(tempfile.mkdtemp(prefix="agy-nb-login-"))
+            os.chmod(ephemeral_login_dir, 0o700)
+            target_storage = ephemeral_login_dir / "storage_state.json"
+            home_dir_for_cmd = ephemeral_login_dir
+        else:
+            target_storage = FALLBACK_AUTH_DIR / "profiles" / prof / "storage_state.json"
+            target_storage.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            _secure_storage_permissions(target_storage, FALLBACK_AUTH_DIR)
+            home_dir_for_cmd = FALLBACK_AUTH_DIR
 
         # Resolve cookie source from `browser_cookies` or `browser` without launching Playwright
         cookie_source = (browser_cookies or "").strip().lower()
@@ -484,6 +529,8 @@ class NotebookRpcBridge:
             cleaned_browser = (browser or "auto").strip().lower()
             cookie_source = cleaned_browser if cleaned_browser else "auto"
         if cookie_source not in ALLOWED_COOKIE_BROWSERS:
+            if ephemeral_login_dir is not None:
+                shutil.rmtree(ephemeral_login_dir, ignore_errors=True)
             raise ValueError(
                 f"Invalid browser_cookies source {cookie_source!r}. "
                 f"Expected one of: {sorted(ALLOWED_COOKIE_BROWSERS)}."
@@ -496,6 +543,8 @@ class NotebookRpcBridge:
                 if cleaned_account.startswith("-") or any(
                     c.isspace() or ord(c) < 32 for c in cleaned_account
                 ):
+                    if ephemeral_login_dir is not None:
+                        shutil.rmtree(ephemeral_login_dir, ignore_errors=True)
                     raise ValueError(f"Invalid account parameter {account!r}.")
             else:
                 cleaned_account = None
@@ -506,7 +555,7 @@ class NotebookRpcBridge:
             "-m",
             "notebooklm",
             "--storage",
-            str(fallback_storage),
+            str(target_storage),
             "login",
             "--browser-cookies",
             cookie_source,
@@ -516,7 +565,7 @@ class NotebookRpcBridge:
         _ = (timeout, fresh)
 
         env = dict(os.environ)
-        env["NOTEBOOKLM_HOME"] = str(FALLBACK_AUTH_DIR)
+        env["NOTEBOOKLM_HOME"] = str(home_dir_for_cmd)
         venv_site_dirs = [
             str(p) for p in sorted((PLUGIN_ROOT / ".venv" / "lib").glob("python*/site-packages"))
         ]
@@ -529,36 +578,61 @@ class NotebookRpcBridge:
         if venv_bin.is_dir():
             env["PATH"] = f"{venv_bin}:{env.get('PATH', '')}"
 
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=env,
-        )
-        stdout_bytes, stderr_bytes = await proc.communicate()
-        stdout_text = stdout_bytes.decode("utf-8", errors="replace").strip()
-        stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=env,
+            )
+            stdout_bytes, stderr_bytes = await proc.communicate()
+            stdout_text = stdout_bytes.decode("utf-8", errors="replace").strip()
+            stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
 
-        if proc.returncode == 0 and fallback_storage.is_file():
-            _secure_storage_permissions(fallback_storage, FALLBACK_AUTH_DIR)
-            with suppress(OSError):
-                user_home_base = Path.home() / ".notebooklm"
-                user_home_storage = user_home_base / "profiles" / prof / "storage_state.json"
-                user_home_storage.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                shutil.copy2(fallback_storage, user_home_storage)
-                _secure_storage_permissions(user_home_storage, user_home_base)
+            if proc.returncode == 0 and target_storage.is_file():
+                if backend == "keyring":
+                    payload = target_storage.read_text(encoding="utf-8")
+                    written_meta = write_keyring_secret(payload, profile=prof)
+                    return {
+                        "status": "authenticated",
+                        "authenticated": True,
+                        "engine": "rpc_bridge",
+                        "auth_method": f"browser_cookies:{cookie_source}",
+                        "browser_cookies": cookie_source,
+                        "profile": prof,
+                        "storage_backend": "keyring",
+                        "storage_service": written_meta["service"],
+                        "storage_username": written_meta["username"],
+                        "storage_path": None,
+                        "output": stdout_text,
+                        "compliance_notice": COMPLIANCE_NOTICE,
+                    }
 
-            return {
-                "status": "authenticated",
-                "authenticated": True,
-                "engine": "rpc_bridge",
-                "auth_method": f"browser_cookies:{cookie_source}",
-                "browser_cookies": cookie_source,
-                "profile": prof,
-                "storage_path": str(self.resolve_storage_path() or fallback_storage),
-                "output": stdout_text,
-                "compliance_notice": COMPLIANCE_NOTICE,
-            }
+                _secure_storage_permissions(target_storage, FALLBACK_AUTH_DIR)
+                with suppress(OSError):
+                    user_home_base = Path.home() / ".notebooklm"
+                    user_home_storage = user_home_base / "profiles" / prof / "storage_state.json"
+                    user_home_storage.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    shutil.copy2(target_storage, user_home_storage)
+                    _secure_storage_permissions(user_home_storage, user_home_base)
+
+                return {
+                    "status": "authenticated",
+                    "authenticated": True,
+                    "engine": "rpc_bridge",
+                    "auth_method": f"browser_cookies:{cookie_source}",
+                    "browser_cookies": cookie_source,
+                    "profile": prof,
+                    "storage_backend": "file",
+                    "storage_path": str(self.resolve_storage_path() or target_storage),
+                    "output": stdout_text,
+                    "compliance_notice": COMPLIANCE_NOTICE,
+                }
+        finally:
+            if ephemeral_login_dir is not None:
+                with suppress(OSError):
+                    secure_unlink_file(target_storage)
+                shutil.rmtree(ephemeral_login_dir, ignore_errors=True)
 
         raw_err = stderr_text or stdout_text or "Could not import an active session from your browser."
         return {
@@ -566,6 +640,7 @@ class NotebookRpcBridge:
             "authenticated": self.has_saved_session(),
             "engine": "rpc_bridge",
             "auth_method": f"browser_cookies:{cookie_source}",
+            "storage_backend": backend,
             "return_code": proc.returncode,
             "error": (
                 f"{raw_err}\n\n"
@@ -586,6 +661,42 @@ class NotebookRpcBridge:
             )
         from notebooklm import NotebookLMClient
 
+        async def _prepare_client_ctx(kwargs: dict[str, Any]) -> Any:
+            ctx = NotebookLMClient.from_storage(**kwargs)
+            if hasattr(ctx, "__aenter__"):
+                return ctx
+            # Support coroutine-returning mocks or legacy v0.4 `from_storage()`
+            return await ctx
+
+        backend = self.effective_storage_backend
+        if (
+            backend == "keyring"
+            and not os.environ.get("NOTEBOOKLM_AUTH_JSON")
+            and not self.storage_path
+        ):
+            prof = normalize_profile_name(self.profile)
+            try:
+                secret_payload = read_keyring_secret(prof)
+            except RuntimeError as exc:
+                raise NotebookAuthRequiredError(str(exc)) from exc
+            if not secret_payload:
+                raise NotebookAuthRequiredError(
+                    "No authenticated Gemini Notebook (NotebookLM) session found in OS keyring "
+                    f"(service={KEYRING_SERVICE_NAME!r}, username={keyring_username(prof)!r}). "
+                    "Run `agy-gemini-notebook auth-storage migrate-to-keyring` or "
+                    "`agy-gemini-notebook login`."
+                )
+            with ephemeral_storage_file(secret_payload) as ephemeral_path:
+                try:
+                    ctx_mgr = await _prepare_client_ctx({"path": str(ephemeral_path)})
+                    async with ctx_mgr as client:
+                        yield client
+                except FileNotFoundError as exc:
+                    raise NotebookAuthRequiredError(
+                        "Failed to open ephemeral keyring session file for NotebookLM."
+                    ) from exc
+            return
+
         kwargs: dict[str, Any] = {}
         resolved_storage = self.resolve_storage_path()
         if self.storage_path:
@@ -596,15 +707,9 @@ class NotebookRpcBridge:
             kwargs["profile"] = self.profile
 
         try:
-            ctx = NotebookLMClient.from_storage(**kwargs)
-            if hasattr(ctx, "__aenter__"):
-                async with ctx as client:
-                    yield client
-            else:
-                # Support coroutine-returning mocks or legacy v0.4 `from_storage()`
-                resolved = await ctx
-                async with resolved as client:
-                    yield client
+            ctx_mgr = await _prepare_client_ctx(kwargs)
+            async with ctx_mgr as client:
+                yield client
         except FileNotFoundError as exc:
             raise NotebookAuthRequiredError(
                 "No authenticated Gemini Notebook (NotebookLM) session found. "

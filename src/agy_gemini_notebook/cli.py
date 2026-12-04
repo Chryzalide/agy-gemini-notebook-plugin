@@ -8,6 +8,15 @@ import json
 import sys
 from typing import Any
 
+from agy_gemini_notebook.auth_store import (
+    get_auth_storage_status,
+    migrate_to_file,
+    migrate_to_keyring,
+)
+from agy_gemini_notebook.doctor import (
+    format_doctor_human,
+    run_doctor,
+)
 from agy_gemini_notebook.mcp_server import (
     main as mcp_main,
 )
@@ -378,6 +387,32 @@ async def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
             note_id=args.note_id,
             notebook_id=args.notebook_id,
             workspace_dir=args.workspace,
+        )
+    if cmd == "auth-storage":
+        act = args.auth_storage_action
+        if act == "status":
+            return get_auth_storage_status(
+                profile=args.profile,
+                storage_path=args.storage_path,
+            )
+        if act == "migrate-to-keyring":
+            return migrate_to_keyring(
+                profile=args.profile,
+                storage_path=args.storage_path,
+                keep_files=args.keep_files,
+            )
+        if act == "migrate-to-file":
+            return migrate_to_file(
+                profile=args.profile,
+                storage_path=args.storage_path,
+                remove_keyring=not args.keep_keyring,
+            )
+        raise ValueError(f"Unknown auth-storage action: {act}")
+    if cmd == "doctor":
+        return run_doctor(
+            workspace_dir=args.workspace,
+            profile=args.profile,
+            check_gcloud_services=not args.no_gcloud_service_check,
         )
     raise ValueError(f"Unknown command: {cmd}")
 
@@ -843,6 +878,89 @@ def build_parser() -> argparse.ArgumentParser:
     p_notes.add_argument("--note-id", default=None, help="Note ID for get/update/delete.")
     p_notes.add_argument("-n", "--notebook-id", default=None, help="Notebook ID or alias.")
 
+    # auth-storage
+    p_auth_store = sub.add_parser(
+        "auth-storage",
+        help="Inspect or migrate Engine 2 session credential storage (file 0600 vs OS keyring).",
+    )
+    auth_store_sub = p_auth_store.add_subparsers(dest="auth_storage_action", required=True)
+
+    p_as_status = auth_store_sub.add_parser(
+        "status",
+        help="Show active Engine 2 storage backend, OS keyring availability, and file permissions.",
+    )
+    p_as_status.add_argument(
+        "--profile",
+        default=None,
+        help="NotebookLM profile name (default: 'default').",
+    )
+    p_as_status.add_argument(
+        "--storage-path",
+        default=None,
+        help="Optional explicit storage_state.json path.",
+    )
+
+    p_as_to_kr = auth_store_sub.add_parser(
+        "migrate-to-keyring",
+        help="Migrate storage_state.json into OS keyring and securely remove plaintext file(s).",
+    )
+    p_as_to_kr.add_argument(
+        "--profile",
+        default=None,
+        help="NotebookLM profile name (default: 'default').",
+    )
+    p_as_to_kr.add_argument(
+        "--storage-path",
+        default=None,
+        help="Optional explicit storage_state.json path.",
+    )
+    p_as_to_kr.add_argument(
+        "--keep-files",
+        action="store_true",
+        help="Keep existing plaintext storage_state.json file(s) on disk after migration.",
+    )
+
+    p_as_to_file = auth_store_sub.add_parser(
+        "migrate-to-file",
+        help="Migrate a stored OS keyring session back to a 0600 storage_state.json file.",
+    )
+    p_as_to_file.add_argument(
+        "--profile",
+        default=None,
+        help="NotebookLM profile name (default: 'default').",
+    )
+    p_as_to_file.add_argument(
+        "--storage-path",
+        default=None,
+        help="Optional target storage_state.json path.",
+    )
+    p_as_to_file.add_argument(
+        "--keep-keyring",
+        action="store_true",
+        help="Keep the OS keyring entry after writing the 0600 file.",
+    )
+
+    # doctor
+    p_doctor = sub.add_parser(
+        "doctor",
+        help="Audit Python/.venv, engines, 0600/0700 permissions, workspace binding, plugin link, and Sidecar.",
+    )
+    p_doctor.add_argument(
+        "--human",
+        action="store_true",
+        help="Print a human-readable diagnostic report instead of JSON.",
+    )
+    p_doctor.add_argument(
+        "--profile",
+        default=None,
+        help="Optional NotebookLM profile name to audit (default: 'default').",
+    )
+    p_doctor.add_argument(
+        "--no-gcloud-service-check",
+        action="store_true",
+        help="Skip querying `gcloud services list` for `notebook.googleapis.com` enablement.",
+    )
+
     # mcp
     p_mcp = sub.add_parser("mcp", help="Start the MCP server (`stdio`, `sse`, or `streamable-http`).")
     p_mcp.add_argument(
@@ -863,7 +981,12 @@ def main(argv: list[str] | None = None) -> None:
         return
     try:
         output = asyncio.run(_dispatch(args))
-        _print_json(output)
+        if args.command == "doctor" and getattr(args, "human", False):
+            print(format_doctor_human(output))
+        else:
+            _print_json(output)
+        if args.command == "doctor" and output.get("overall_status") == "unhealthy":
+            sys.exit(1)
     except Exception as exc:  # noqa: BLE001
         _print_json({"status": "error", "error": str(exc)})
         sys.exit(1)

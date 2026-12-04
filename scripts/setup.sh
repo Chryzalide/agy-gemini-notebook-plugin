@@ -30,7 +30,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 echo "======================================================================"
-echo " 📓 Gemini Notebook by Chryzalide — Setup Workflow (v1.3.0)"
+echo " 📓 Gemini Notebook by Chryzalide — Setup Workflow (v1.4.0)"
 echo "======================================================================"
 echo ""
 

@@ -27,6 +27,11 @@ try:
 except ImportError:
     from mcp.server.fastmcp import FastMCP  # type: ignore[no-redef]
 
+from agy_gemini_notebook.auth_store import (
+    KEYRING_SERVICE_NAME,
+    is_keyring_installed,
+    keyring_username,
+)
 from agy_gemini_notebook.config import (
     WorkspaceNotebookBinding,
     describe_environment,
@@ -218,11 +223,19 @@ async def notebook_status(workspace_dir: str | None = None) -> dict[str, Any]:
     )
     resolved_storage = bundle.rpc.resolve_storage_path()
     has_session = bundle.rpc.has_saved_session()
+    try:
+        storage_backend = bundle.rpc.effective_storage_backend
+    except ValueError:
+        storage_backend = "invalid"
     info["rpc_bridge"] = {
         "notebooklm_py_installed": bundle.rpc.is_available(),
         "has_saved_session": has_session,
         "profile": bundle.rpc.profile or "default",
+        "storage_backend": storage_backend,
         "storage_path": str(resolved_storage) if resolved_storage else None,
+        "keyring_installed": is_keyring_installed(),
+        "keyring_service": KEYRING_SERVICE_NAME,
+        "keyring_username": keyring_username(bundle.rpc.profile),
         "compliance_status": "unofficial_rpc_grey_area",
     }
     v1_info = info.get("google_notebook_v1") or {}

@@ -28,6 +28,7 @@ for _venv_site in sorted((REPO_ROOT / ".venv" / "lib").glob("python*/site-packag
     if str(_venv_site) not in sys.path:
         sys.path.insert(0, str(_venv_site))
 
+from agy_gemini_notebook.auth_store import is_keyring_installed
 from agy_gemini_notebook.config import (
     WorkspaceNotebookBinding,
     describe_environment,
@@ -167,10 +168,16 @@ async def api_get_status(
     info["selected_engine"] = selected_engine
     info["routing_mode"] = describe_routing_mode(bundle)
     info["strict_official_only"] = bundle.strict_official_only
+    try:
+        storage_backend = bundle.rpc.effective_storage_backend
+    except ValueError:
+        storage_backend = "invalid"
     info["rpc_bridge"] = {
         "notebooklm_py_installed": bundle.rpc.is_available(),
         "has_saved_session": bundle.rpc.has_saved_session(),
         "profile": bundle.rpc.profile or "default",
+        "storage_backend": storage_backend,
+        "keyring_installed": is_keyring_installed(),
         "compliance_status": "unofficial_rpc_grey_area",
     }
     info["compliance_notice"] = COMPLIANCE_NOTICE

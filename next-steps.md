@@ -132,15 +132,16 @@ This section serves as a **self-contained handoff specification** so a new Antig
 
 ---
 
-### Lot 3 (`v1.4.0`) — Optional OS Keyring Storage & Diagnostic `doctor` Command — ⏳ NEXT UP (Ready to Execute)
-- [ ] Add optional `keyring>=25.0.0` extra in `pyproject.toml` and implement `src/agy_gemini_notebook/auth_store.py` supporting `NOTEBOOKLM_STORAGE_BACKEND=file|keyring` (`service="agy-gemini-notebook"`, `username="profile:<name>"`).
-- [ ] In `NotebookRpcBridge._open_client()`, materialize keyring secrets into an ephemeral `0o600` temp file inside a `0o700` directory and clean it up in `finally` (concurrency-safe across async profiles without mutating global env vars).
-- [ ] Add CLI `agy-gemini-notebook auth-storage status|migrate-to-keyring|migrate-to-file`.
-- [ ] Implement `src/agy_gemini_notebook/doctor.py` + `agy-gemini-notebook doctor [--human]` auditing Python/`.venv`/packages, Engine 1a (ADC + `GCP_PROJECT_ID` + `notebook.googleapis.com`), Engine 1b (`GCP_PROJECT_NUMBER` + `gcloud`), Engine 2 (session + `0600`/`0700` permissions + `strict_official_only`), `.agents/notebook.json`, Antigravity 2 symlink, and Sidecar status.
+### Lot 3 (`v1.4.0`) — Optional OS Keyring Storage & Diagnostic `doctor` Command — ✅ COMPLETED
+- [x] Added optional `keyring>=25.0.0` extra in `pyproject.toml` and implemented `src/agy_gemini_notebook/auth_store.py` supporting `NOTEBOOKLM_STORAGE_BACKEND=file|keyring` (`service="agy-gemini-notebook"`, `username="profile:<name>"`), read-back verification before plaintext cleanup, and `0o600`/`0o700` permission auditing.
+- [x] Updated `NotebookRpcBridge._open_client()` (and `login()` / `has_saved_session()`) to materialize keyring secrets into an ephemeral `0o600` temp file inside an isolated `0o700` temp directory and securely wipe + clean it up in `finally` (concurrency-safe across async profiles without mutating global env vars), and surfaced `storage_backend` metadata in `notebook_status` and Sidecar `/api/status`.
+- [x] Added CLI `agy-gemini-notebook auth-storage status|migrate-to-keyring|migrate-to-file` (with `--profile`, `--storage-path`, `--keep-files`, `--keep-keyring`).
+- [x] Implemented `src/agy_gemini_notebook/doctor.py` + `agy-gemini-notebook doctor [--human]` auditing Python/`.venv`/packages, Engine 1a (ADC + `GCP_PROJECT_ID` + `notebook.googleapis.com`), Engine 1b (`GCP_PROJECT_NUMBER` + `gcloud`), Engine 2 (session + `0600`/`0700` permissions + `strict_official_only`), overall readiness, `.agents/notebook.json`, Antigravity 2 symlink, and Sidecar status.
+- [x] Added dedicated unit test suite in `tests/test_lot3_keyring_and_doctor.py` (`61 passed` total, `ruff check` clean) and synchronized `v1.4.0` versions and documentation.
 
 ---
 
-### Lot 4 (`v1.5.0`) — Multi-Harness Installer (`setup --target`), CLI `--ai` & PyPI Release Packaging — ⏳ PLANNED
+### Lot 4 (`v1.5.0`) — Multi-Harness Installer (`setup --target`), CLI `--ai` & PyPI Release Packaging — ⏳ NEXT UP (Ready to Execute)
 - [ ] Implement `src/agy_gemini_notebook/harness_setup.py` + `agy-gemini-notebook setup --target antigravity|vscode|cursor|claude|codex [--scope user|workspace] [--dry-run]` (non-destructive MCP JSON merge + installing bundled `SKILL.md`).
 - [ ] Add `agy-gemini-notebook --ai` concise LLM command/compliance reference.
 - [ ] Enrich `pyproject.toml` for PyPI (`classifiers`, `urls`, `all` extra, `[tool.hatch.build.targets.wheel.force-include]` bundling `skills/gemini-notebook/SKILL.md` and `rules/AGENTS.md` under `agy_gemini_notebook/_assets/`).

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agy-gemini-notebook-plugin"
-version = "1.3.0"
+version = "1.4.0"
 description = "Open-source Antigravity 2 plugin to connect conversations and workspaces to Gemini Notebooks (NotebookLM & NotebookLM Enterprise)"
 readme = "README.md"
 license = { text = "MIT" }
@@ -26,6 +26,9 @@ Author = "https://souryan-auge.fr/"
 [project.optional-dependencies]
 rpc = [
   "notebooklm-py[cookies]>=0.1.0",
+]
+keyring = [
+  "keyring>=25.0.0",
 ]
 dev = [
   "pytest>=8.0.0",

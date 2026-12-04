@@ -1,6 +1,6 @@
 # 📓 Gemini Notebook by Chryzalide (`agy-gemini-notebook-plugin`)
 
-![Version](https://img.shields.io/badge/version-v1.3.0-blue)
+![Version](https://img.shields.io/badge/version-v1.4.0-blue)
 ![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-green)
 [![Author](https://img.shields.io/badge/author-Souryan%20Aug%C3%A9-purple)](https://souryan-auge.fr/)
@@ -61,6 +61,9 @@ Google's official `notebook.googleapis.com` Public Preview is a welcome step for
   - Pilot NotebookLM's **Fast Research** (`mode="fast"`), **Deep Research** (`mode="deep"`), and **Source Discovery** (`mode="discover"`) across the **Web** or **Google Drive**, and automatically import verified sources into your notebook.
 - 📝 **Documentary Research $\rightarrow$ Local Markdown Synthesis**:
   - Turn research findings and curated notebook Q&A directly into structured, source-cited `.md` decision records and technical briefs inside your local project workspace.
+- 🔐 **Optional OS Keyring Credential Storage & Diagnostic `doctor` Audit**:
+  - Store Engine 2 browser session cookies in your operating system's native secret store (`NOTEBOOKLM_STORAGE_BACKEND=keyring`, optional `keyring` extra: macOS Keychain, Linux SecretService/KWallet, Windows Credential Locker) instead of leaving plaintext JSON files on disk—with concurrency-safe ephemeral `0600` temp materialization (inside `0700` dirs) wiped in `finally` and one-command migration (`agy-gemini-notebook auth-storage migrate-to-keyring` / `migrate-to-file`).
+  - Run `agy-gemini-notebook doctor --human` (or JSON output by default) to audit Python/`.venv`/packages, all three engines (ADC, `notebook.googleapis.com` enablement, `gcloud`), `0600`/`0700` session file permissions, `strict_official_only`, `.agents/notebook.json`, Antigravity 2 plugin symlink, and Sidecar liveness.
 - 🖥️ **Multi-Environment Ready (Antigravity 2 + VS Code + Cursor + CLI)**:
   - **Antigravity 2 Plugin**: Native MCP Server + Skill + Grounding Rule + Auxiliary Pane Sidecar UI (**Gemini Notebook by Chryzalide**).
   - **VS Code / Cursor / Claude Code**: Portable `scripts/run_mcp.sh` wrapper + MCP Resources (`notebook://active`) & Prompts (`invoke_notebook`, `deep_research_notebook`) + `--transport stdio|sse|streamable-http`.
@@ -237,8 +240,17 @@ If you prefer to execute each setup action manually:
      .venv/bin/agy-gemini-notebook login --browser-cookies auto
      # Or specify a browser explicitly: chrome, brave, firefox, edge, chromium, vivaldi, arc, safari
      ```
-4. **Verify readiness**:
+     **Optional OS Keyring Storage (macOS Keychain / Linux SecretService / Windows Credential Locker)**:
+     ```bash
+     # Install the optional keyring extra, then migrate plaintext storage_state.json into OS keyring
+     uv sync --extra keyring   # or: .venv/bin/pip install -e '.[keyring]'
+     .venv/bin/agy-gemini-notebook auth-storage migrate-to-keyring
+     export NOTEBOOKLM_STORAGE_BACKEND=keyring
+     ```
+4. **Verify readiness & audit security permissions**:
    ```bash
+   .venv/bin/agy-gemini-notebook doctor --human
+   # Or compact JSON status
    .venv/bin/agy-gemini-notebook status
    ```
 5. **Reload Antigravity 2 and open the Sidecar UI**:
@@ -289,6 +301,14 @@ agy-gemini-notebook setup --login
 
 # Check engine auth, active workspace binding, and compliance notice
 agy-gemini-notebook status
+
+# Run full environment, auth, permissions (0600/0700), workspace & Sidecar diagnostics
+agy-gemini-notebook doctor --human
+
+# Inspect or migrate Engine 2 session storage between 0600 files and OS keyring
+agy-gemini-notebook auth-storage status
+agy-gemini-notebook auth-storage migrate-to-keyring
+agy-gemini-notebook auth-storage migrate-to-file --keep-keyring
 
 # Authenticate Official Consumer API v1 (ADC with `notebook` scope)
 agy-gemini-notebook login --official-api --project your-gcp-project-id
@@ -366,6 +386,18 @@ agy-gemini-notebook artifacts revise-slide <artifact_id> --slide-index 0 --promp
 ## 📦 Versioning & Changelog
 
 This project follows strict, transparent versioning. **Every version update and change made to the repository must be documented, explained, and recorded in this section of `README.md`** (and kept synchronized across `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`).
+
+### `v1.4.0` (2026-12-04) — Optional OS Keyring Storage & Diagnostic `doctor` Command
+
+- **Optional OS Keyring Credential Storage (`pyproject.toml`, `src/agy_gemini_notebook/auth_store.py`, `src/agy_gemini_notebook/config.py`)**:
+  - **Why**: By default, Engine 2 (`rpc_bridge`) stores imported `notebooklm.google.com` session cookies in `0600` `storage_state.json` files on disk. Security-conscious developers and shared-machine users requested native OS secret-store integration (macOS Keychain, Linux SecretService/KWallet, Windows Credential Locker) without bloating core dependencies for headless/CI environments.
+  - **How**: Added optional `keyring>=25.0.0` extra in `pyproject.toml` and implemented `src/agy_gemini_notebook/auth_store.py` supporting `NOTEBOOKLM_STORAGE_BACKEND=file|keyring` (`service="agy-gemini-notebook"`, `username="profile:<name>"`). Added `validate_storage_state_json()`, atomic `0o600`/`0o700` file writes, POSIX permission auditing (`check_storage_permissions()`), secure overwrite-before-unlink cleanup (`secure_unlink_file()`), and verified read-back before removing plaintext files during `migrate_to_keyring()` / `migrate_to_file()`.
+- **Concurrency-Safe Ephemeral Keyring Materialization (`src/agy_gemini_notebook/engines/rpc_bridge.py`, `mcp_server.py`, `sidecars/notebook_context_panel/server.py`)**:
+  - **Why**: `notebooklm-py`'s `NotebookLMClient.from_storage()` reads a storage path on `__aenter__`, while mutating process-wide `NOTEBOOKLM_AUTH_JSON` or `NOTEBOOKLM_HOME` environment variables would break concurrent async calls across profiles.
+  - **How**: Updated `NotebookRpcBridge._open_client()` (and `login()` / `has_saved_session()`) to materialize keyring secrets via `ephemeral_storage_file()` into an isolated `0o600` file inside a dedicated `0o700` temp directory (`tempfile.mkdtemp`) and wipe + delete both in `finally` without touching `os.environ`. Surfaced `storage_backend`, `keyring_installed`, `keyring_service`, and `keyring_username` in `notebook_status` and Sidecar `/api/status` while preserving the compact `24`-tool MCP footprint.
+- **Diagnostic `doctor` Auditor & CLI Commands (`src/agy_gemini_notebook/doctor.py`, `src/agy_gemini_notebook/cli.py`, `tests/test_lot3_keyring_and_doctor.py`)**:
+  - **Why**: Troubleshooting Tri-Engine setups (Python/`.venv`, Google Cloud ADC scopes, `notebook.googleapis.com` enablement, `gcloud`, `0600`/`0700` cookie permissions, `strict_official_only`, `.agents/notebook.json`, Antigravity 2 symlink, and Sidecar `server_info.json` liveness) previously required running multiple manual commands.
+  - **How**: Implemented `src/agy_gemini_notebook/doctor.py` (`run_doctor`, `format_doctor_human`) and exposed `agy-gemini-notebook doctor [--human] [--profile <name>] [--no-gcloud-service-check]` (exiting `1` on `"unhealthy"` with actionable `Fix:` hints and zero secret leakage) alongside `agy-gemini-notebook auth-storage status|migrate-to-keyring|migrate-to-file`. Added 11 unit/integration tests in `tests/test_lot3_keyring_and_doctor.py` (`61 passed` total, `ruff check` clean).
 
 ### `v1.3.0` (2026-12-02) — Multi-Notebook Cross-Query, Chat Management, Google Drive Freshness Sync & Destructive Confirm Guardrails
 

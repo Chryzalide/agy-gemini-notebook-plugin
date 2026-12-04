@@ -317,6 +317,9 @@ class PluginConfig(BaseModel):
     notebooklm_storage_path: str | None = Field(
         default_factory=lambda: os.environ.get("NOTEBOOKLM_STORAGE_PATH")
     )
+    notebooklm_storage_backend: str | None = Field(
+        default_factory=lambda: os.environ.get("NOTEBOOKLM_STORAGE_BACKEND")
+    )
 
     def get_gcloud_token(self) -> str:
         """Retrieve a valid OAuth2 Bearer token from env or `gcloud auth print-access-token`."""
