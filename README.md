@@ -1,6 +1,6 @@
 # 📓 Gemini Notebook by Chryzalide (`agy-gemini-notebook-plugin`)
 
-![Version](https://img.shields.io/badge/version-v1.5.1-blue)
+![Version](https://img.shields.io/badge/version-v1.5.2-blue)
 ![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-green)
 [![Author](https://img.shields.io/badge/author-Souryan%20Aug%C3%A9-purple)](https://souryan-auge.fr/)
@@ -428,6 +428,12 @@ agy-gemini-notebook artifacts revise-slide <artifact_id> --slide-index 0 --promp
 ## 📦 Versioning & Changelog
 
 This project follows strict, transparent versioning. **Every version update and change made to the repository must be documented, explained, and recorded in this section of `README.md`** (and kept synchronized across `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`).
+
+### `v1.5.2` (2026-12-05) — Pin `astral-sh/setup-uv@v9.0.0` in GitHub Actions Workflows
+
+- **Explicit Semver Tag for `astral-sh/setup-uv` (`.github/workflows/ci.yml`, `.github/workflows/release.yml`, `tests/test_lot4_harness_ai_and_packaging.py`)**:
+  - **Why**: `astral-sh/setup-uv` stopped publishing floating major tags (such as `@v8`) after `v7` and uses explicit semver tags (`v8.x` / `v9.0.0`), causing GitHub Actions workflow resolution to fail on `@v8`.
+  - **How**: Pinned `astral-sh/setup-uv@v9.0.0` across `ci.yml` and `release.yml` and updated workflow regression assertions in `tests/test_lot4_harness_ai_and_packaging.py`.
 
 ### `v1.5.1` (2026-12-05) — CI/Release Node.js 24 Upgrade, `setup -w` Ergonomics & Wheel Smoke Test Fix
 

@@ -420,7 +420,7 @@ def test_github_workflows_ci_and_release_present() -> None:
 
     ci_text = ci_path.read_text(encoding="utf-8")
     assert "actions/checkout@v6" in ci_text
-    assert "astral-sh/setup-uv@v8" in ci_text
+    assert "astral-sh/setup-uv@v9.0.0" in ci_text
     assert 'cache-dependency-glob: "**/pyproject.toml"' in ci_text
     assert "ruff check ." in ci_text
     assert "pytest -q" in ci_text
@@ -429,7 +429,7 @@ def test_github_workflows_ci_and_release_present() -> None:
 
     release_text = release_path.read_text(encoding="utf-8")
     assert "actions/checkout@v6" in release_text
-    assert "astral-sh/setup-uv@v8" in release_text
+    assert "astral-sh/setup-uv@v9.0.0" in release_text
     assert 'cache-dependency-glob: "**/pyproject.toml"' in release_text
     assert "actions/upload-artifact@v7" in release_text
     assert "actions/download-artifact@v8" in release_text

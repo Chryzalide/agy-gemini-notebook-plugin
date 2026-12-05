@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agy-gemini-notebook-plugin"
-version = "1.5.1"
+version = "1.5.2"
 description = "Open-source Tri-Engine Official-First MCP server, CLI, and multi-harness plugin (Antigravity 2, VS Code, Cursor, Claude Code, Codex) for Gemini Notebooks (NotebookLM & NotebookLM Enterprise)"
 readme = "README.md"
 license = { text = "MIT" }
