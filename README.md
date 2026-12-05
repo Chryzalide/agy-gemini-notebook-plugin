@@ -1,6 +1,8 @@
 # 📓 Gemini Notebook by Chryzalide (`agy-gemini-notebook-plugin`)
 
 ![Version](https://img.shields.io/badge/version-v1.5.2-blue)
+[![PyPI](https://img.shields.io/pypi/v/agy-gemini-notebook-plugin?color=3776AB&logo=pypi&logoColor=white)](https://pypi.org/project/agy-gemini-notebook-plugin/)
+[![CI](https://github.com/Chryzalide/agy-gemini-notebook-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/Chryzalide/agy-gemini-notebook-plugin/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-green)
 [![Author](https://img.shields.io/badge/author-Souryan%20Aug%C3%A9-purple)](https://souryan-auge.fr/)
@@ -172,43 +174,19 @@ Because this plugin bridges **official Google APIs** and **complementary web RPC
 
 ## 🚀 Installation & Setup Workflow
 
-To make installation and first-time onboarding effortless across **Antigravity 2**, **VS Code**, **Cursor**, and the CLI, **Gemini Notebook by Chryzalide** ships with a **5-step Setup Workflow** (`./scripts/setup.sh` and `agy-gemini-notebook setup`).
+To make installation and first-time onboarding effortless across **Antigravity 2**, **VS Code**, **Cursor**, **Claude Code**, **Codex**, and the **CLI**, **Gemini Notebook by Chryzalide** supports both **1-command PyPI / `uv tool` installation** and a **5-step source checkout workflow** (`./scripts/setup.sh`).
 
 ```mermaid
 flowchart LR
-    S1["1. Clone & Python .venv"] --> S2["2. Cookie Reader Check (rookie-cookies)"]
-    S2 --> S3["3. Register Plugin in Antigravity 2"]
-    S3 --> S4["4. Connect Browser Session or gcloud OAuth"]
+    S1["1. Install (PyPI / uv tool or git clone)"] --> S2["2. Configure Harness (setup --target)"]
+    S2 --> S3["3. Authenticate (Official v1/v1alpha or Browser Session)"]
+    S3 --> S4["4. Verify Health (doctor --human)"]
     S4 --> S5["5. Reload IDE & Attach Notebook"]
 ```
 
-### Option 1: Automated 1-Command Setup *(Recommended)*
+### Option 1: Quick PyPI / `uv tool` Install & Multi-Harness Installer *(Fastest — VS Code, Cursor, Claude Code, Codex, Antigravity MCP & CLI)*
 
-Clone the repository and run `./scripts/setup.sh`:
-
-```bash
-git clone https://github.com/Chryzalide/agy-gemini-notebook-plugin.git
-cd agy-gemini-notebook-plugin
-./scripts/setup.sh --login
-```
-
-What `./scripts/setup.sh` does automatically:
-1. **[Step 1/5] Python Environment & Dependencies**: Creates `.venv` (via `uv` or `python3 -m venv`) and installs `agy-gemini-notebook-plugin[rpc,dev]` (including `notebooklm-py[cookies]`).
-2. **[Step 2/5] Local Browser Session Reader Verification**: Verifies `rookie-cookies` so the plugin can import your existing session in ~1 second without downloading a 300 MB Playwright Chromium binary or automating `accounts.google.com`.
-3. **[Step 3/5] Antigravity 2 Plugin Registration**: Creates `~/.gemini/config/plugins/gemini-notebook` and enables **Gemini Notebook by Chryzalide** via the Antigravity 2 Language Server if running.
-4. **[Step 4/5] 1-Second Session Connection**:
-   - **Personal / Workspace Google Account (`notebooklm.google.com` — Engine 2)**: Imports your existing authenticated session from Chrome, Brave, Firefox, Edge, Chromium, Vivaldi, Arc, or Safari (`--browser-cookies auto`). You only need to be logged into `https://notebooklm.google.com/` in your normal browser.
-   - **Google Cloud NotebookLM Enterprise (`v1alpha` REST — Engine 1)**: Checks `GCP_PROJECT_NUMBER` and `gcloud auth login`.
-5. **[Step 5/5] Health Verification**: Runs `agy-gemini-notebook status` to confirm `setup_ready: true`.
-
-> [!IMPORTANT]
-> **Reload Antigravity 2 Once After Initial Installation**: When a new plugin or sidecar is added to `~/.gemini/config/plugins/`, reload or restart **Antigravity 2** once so the IDE starts the **Gemini Notebook by Chryzalide** Sidecar HTTP server and MCP server.
-
----
-
-### Option 1b: PyPI / `uv tool` Install & Multi-Harness Installer (`setup --target`)
-
-Install from PyPI (no git clone required) and configure any supported IDE or coding harness in one command:
+Install directly from [PyPI](https://pypi.org/project/agy-gemini-notebook-plugin/) (no `git clone` required) and configure any supported IDE or coding harness in one command:
 
 ```bash
 # Install with uv or pip (includes Engine 2 RPC & OS keyring extras)
@@ -226,14 +204,57 @@ agy-gemini-notebook setup --target claude --scope user
 agy-gemini-notebook setup --target codex --scope user
 agy-gemini-notebook setup --target antigravity --scope user
 
-# Print concise LLM/agent command & compliance cheat sheet
+# Verify readiness & print concise LLM/agent cheat sheet
+agy-gemini-notebook doctor --human
 agy-gemini-notebook --ai
 ```
+
+#### Target Configuration Matrix (`agy-gemini-notebook setup --target`)
+
+| Target | `--scope` | MCP Configuration Path | Bundled `SKILL.md` Path |
+| :--- | :--- | :--- | :--- |
+| `antigravity` | `user` | Plugin symlink `~/.gemini/config/plugins/gemini-notebook` *(checkout)* or `~/.gemini/antigravity/mcp_config.json` *(wheel)* | Provided by plugin symlink or `~/.gemini/antigravity/skills/gemini-notebook/SKILL.md` |
+| `antigravity` | `workspace` | *User-scoped (skipped)* | `.agents/skills/gemini-notebook/SKILL.md` |
+| `vscode` | `user` | OS VS Code User `mcp.json` (`~/.config/Code/User/mcp.json`, macOS `~/Library/Application Support/Code/User/mcp.json`, Windows `%APPDATA%\Code\User\mcp.json`) | `~/.copilot/skills/gemini-notebook/SKILL.md` |
+| `vscode` | `workspace` | `.vscode/mcp.json` | `.github/skills/gemini-notebook/SKILL.md` |
+| `cursor` | `user` / `workspace` | `~/.cursor/mcp.json` / `.cursor/mcp.json` | `~/.cursor/skills/gemini-notebook/SKILL.md` / `.cursor/skills/gemini-notebook/SKILL.md` |
+| `claude` | `user` / `workspace` | `~/.claude.json` / `.mcp.json` | `~/.claude/skills/gemini-notebook/SKILL.md` / `.claude/skills/gemini-notebook/SKILL.md` |
+| `codex` | `user` / `workspace` | `~/.codex/config.toml` / `.codex/config.toml` | `~/.codex/skills/gemini-notebook/SKILL.md` / `.agents/skills/gemini-notebook/SKILL.md` |
 
 > [!NOTE]
 > `agy-gemini-notebook setup --target ...` merges only the `gemini_notebook_mcp` entry into existing JSON (`mcp.json`, `.mcp.json`, `.claude.json`, `mcp_config.json`) or Codex TOML (`config.toml`) files without overwriting sibling servers or comments, and installs the wheel-bundled `SKILL.md` into the target harness's native skills directory.
 
-### Option 2: Step-by-Step Manual Setup Checklist
+> [!TIP]
+> **Using Google Antigravity 2 with the interactive Sidecar UI Panel?** Option 1 configures the MCP server, CLI, and `SKILL.md` from PyPI, while **Option 2** below registers the full local plugin repository so Antigravity 2 can also launch the interactive Auxiliary Pane Sidecar UI (`sidecar://gemini-notebook/notebook_context_panel/ui.html`).
+
+---
+
+### Option 2: Full Antigravity 2 Plugin + Sidecar UI Setup (`git clone` + `./scripts/setup.sh`)
+
+Clone the repository and run `./scripts/setup.sh` to enable the Antigravity 2 Sidecar UI panel alongside MCP, CLI, and multi-harness support:
+
+```bash
+git clone https://github.com/Chryzalide/agy-gemini-notebook-plugin.git
+cd agy-gemini-notebook-plugin
+./scripts/setup.sh --login
+```
+
+What `./scripts/setup.sh` does automatically:
+1. **[Step 1/5] Python Environment & Dependencies**: Creates `.venv` (via `uv sync --all-extras` or `python3 -m venv` with `[rpc,dev]`).
+2. **[Step 2/5] Local Browser Session Reader Verification**: Verifies `rookie-cookies` so the plugin can import your existing session in ~1 second without downloading a 300 MB Playwright Chromium binary or automating `accounts.google.com`.
+3. **[Step 3/5] Antigravity 2 Plugin Registration**: Creates `~/.gemini/config/plugins/gemini-notebook` and enables **Gemini Notebook by Chryzalide** via the Antigravity 2 Language Server if running.
+4. **[Step 4/5] Tri-Engine Authentication**:
+   - **Engine 1a (Official Consumer API v1)**: Authenticates via `gcloud auth application-default login` + `GCP_PROJECT_ID` (`./scripts/setup.sh --official-api --project <PROJECT_ID>`).
+   - **Engine 1b (Official Google Cloud NotebookLM Enterprise `v1alpha`)**: Checks `GCP_PROJECT_NUMBER` and `gcloud auth login`.
+   - **Engine 2 (Complementary RPC Bridge — `notebooklm.google.com`)**: Imports your existing authenticated session from Chrome, Brave, Firefox, Edge, Chromium, Vivaldi, Arc, or Safari (`--browser-cookies auto`). You only need to be logged into `https://notebooklm.google.com/` in your normal browser.
+5. **[Step 5/5] Health Verification**: Runs `agy-gemini-notebook status` to confirm `setup_ready: true`.
+
+> [!IMPORTANT]
+> **Reload Antigravity 2 Once After Initial Installation**: When a new plugin or sidecar is added to `~/.gemini/config/plugins/`, reload or restart **Antigravity 2** once so the IDE starts the **Gemini Notebook by Chryzalide** Sidecar HTTP server and MCP server.
+
+---
+
+### Option 3: Step-by-Step Manual Setup Checklist
 
 If you prefer to execute each setup action manually:
 
@@ -285,18 +306,18 @@ If you prefer to execute each setup action manually:
 
 ---
 
-### Option 3: In-IDE Agent-Guided or 1-Click Sidecar Setup
+### Option 4: In-IDE Agent-Guided or 1-Click Sidecar Setup
 
-Once the plugin is linked and Antigravity 2 (or VS Code / Cursor) is running:
-- **Via the Sidecar UI (Antigravity 2)**: Open the **Gemini Notebook by Chryzalide** panel, choose your browser (`Auto-detect` / `Chrome` / `Brave` / `Firefox` / etc.), and click **"🔗 Connect Session from Browser"** (or **"☁️ Google Cloud Login (`gcloud`)"** for Engine 1).
-- **Via Chat (Antigravity 2 / VS Code / Cursor)**: Ask the agent:
+Once the plugin or MCP server is configured and Antigravity 2, VS Code, Cursor, Claude Code, or Codex is running:
+- **Via the Sidecar UI (Antigravity 2)**: Open the **Gemini Notebook by Chryzalide** panel, choose your browser (`Auto-detect` / `Chrome` / `Brave` / `Firefox` / etc.), and click **"🔗 Connect Session from Browser"** (or **"✨ Connect Official v1"** / **"☁️ Google Cloud Login (`gcloud`)"** for Engine 1).
+- **Via Chat (Antigravity 2 / VS Code / Cursor / Claude Code / Codex)**: Ask the agent:
   > *"Run the Gemini Notebook setup and connect my browser session for this workspace"*
 
 The agent will automatically:
 1. Call `notebook_status` to inspect your environment.
-2. Call `notebook_login(browser_cookies="auto")` to import your active browser session in 1 second (or open `https://notebooklm.google.com/` in your system browser if you aren't logged in yet) and display the Dual-Engine compliance notice.
+2. Guide you through Official-First authentication (`official_api=True` / `gcloud=True`) or call `notebook_login(browser_cookies="auto")` to import your active browser session in 1 second (or open `https://notebooklm.google.com/` in your system browser if you aren't logged in yet) and display the Tri-Engine compliance notice.
 3. List your notebooks (`notebook_list`) or create a new one (`notebook_create`) and bind it to `.agents/notebook.json`.
-4. Surface the clickable `[Gemini Notebook by Chryzalide](sidecar://gemini-notebook/notebook_context_panel/ui.html)` sidecar pill link.
+4. Surface the clickable `[Gemini Notebook by Chryzalide](sidecar://gemini-notebook/notebook_context_panel/ui.html)` sidecar pill link (in Antigravity 2).
 
 ---
 
@@ -434,6 +455,9 @@ This project follows strict, transparent versioning. **Every version update and 
 - **Explicit Semver Tag for `astral-sh/setup-uv` (`.github/workflows/ci.yml`, `.github/workflows/release.yml`, `tests/test_lot4_harness_ai_and_packaging.py`)**:
   - **Why**: `astral-sh/setup-uv` stopped publishing floating major tags (such as `@v8`) after `v7` and uses explicit semver tags (`v8.x` / `v9.0.0`), causing GitHub Actions workflow resolution to fail on `@v8`.
   - **How**: Pinned `astral-sh/setup-uv@v9.0.0` across `ci.yml` and `release.yml` and updated workflow regression assertions in `tests/test_lot4_harness_ai_and_packaging.py`.
+- **README Installation Flow, PyPI/CI Badges & Target Matrix (`README.md`)**:
+  - **Why**: Following the `v1.5.2` PyPI release, the README installation section still prioritized `git clone` over PyPI/`uv tool` installation, lacked PyPI/CI badges, and omitted a target config/skill path matrix across all 5 harnesses.
+  - **How**: Added clickable PyPI and CI badges, promoted PyPI / `uv tool install` + `setup --target` to Option 1 with a complete target path matrix, refreshed the onboarding Mermaid diagram and Tri-Engine wording, and preserved Option 2 (`./scripts/setup.sh`) for full Antigravity 2 Sidecar UI installations.
 
 ### `v1.5.1` (2026-12-05) — CI/Release Node.js 24 Upgrade, `setup -w` Ergonomics & Wheel Smoke Test Fix
 
