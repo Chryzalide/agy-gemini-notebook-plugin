@@ -1,6 +1,6 @@
 # 📓 Gemini Notebook by Chryzalide (`agy-gemini-notebook-plugin`)
 
-![Version](https://img.shields.io/badge/version-v1.5.0-blue)
+![Version](https://img.shields.io/badge/version-v1.5.1-blue)
 ![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-green)
 [![Author](https://img.shields.io/badge/author-Souryan%20Aug%C3%A9-purple)](https://souryan-auge.fr/)
@@ -428,6 +428,15 @@ agy-gemini-notebook artifacts revise-slide <artifact_id> --slide-index 0 --promp
 ## 📦 Versioning & Changelog
 
 This project follows strict, transparent versioning. **Every version update and change made to the repository must be documented, explained, and recorded in this section of `README.md`** (and kept synchronized across `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`).
+
+### `v1.5.1` (2026-12-05) — CI/Release Node.js 24 Upgrade, `setup -w` Ergonomics & Wheel Smoke Test Fix
+
+- **CLI `setup -w` / `--workspace` Ergonomics (`src/agy_gemini_notebook/cli.py`)**:
+  - **Why**: The `-w` / `--workspace` option was only accepted before the subcommand (`agy-gemini-notebook -w <dir> setup ...`), causing `agy-gemini-notebook setup --target vscode --scope workspace --dry-run -w <dir>` in the release smoke test and intuitive user invocations to fail with `unrecognized arguments: -w`.
+  - **How**: Added `-w` / `--workspace` with `default=argparse.SUPPRESS` to the `setup` subparser while preserving top-level `-w` precedence when omitted after `setup`.
+- **GitHub Actions Node.js 24 & Cache Upgrades (`.github/workflows/ci.yml`, `.github/workflows/release.yml`, `tests/test_lot4_harness_ai_and_packaging.py`)**:
+  - **Why**: GitHub Actions runners deprecated Node.js 20 actions and `setup-uv` warned when `uv.lock` was absent from the repository; additionally, `release.yml` failed on `setup ... -w /tmp/wheel-ws`.
+  - **How**: Upgraded workflows to `actions/checkout@v6`, `astral-sh/setup-uv@v8` (with `cache-dependency-glob: "**/pyproject.toml"`), `actions/upload-artifact@v7`, and `actions/download-artifact@v8`, verified both pre- and post-subcommand `-w` in the `release.yml` wheel smoke test, and added regression assertions in `tests/test_lot4_harness_ai_and_packaging.py`.
 
 ### `v1.5.0` (2026-12-05) — Multi-Harness Installer (`setup --target`), CLI `--ai` & PyPI Release Packaging
 

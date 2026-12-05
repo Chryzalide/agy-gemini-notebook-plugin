@@ -361,10 +361,16 @@ async def test_cli_setup_dispatch_with_target_and_dry_run(
     )
 
     parser = build_parser()
-    args = parser.parse_args(
+    args_pre = parser.parse_args(
         ["-w", str(ws_dir), "setup", "--target", "cursor", "--scope", "workspace", "--dry-run"]
     )
-    out = await _dispatch(args)
+    assert args_pre.workspace == str(ws_dir)
+    args_post = parser.parse_args(
+        ["setup", "--target", "vscode", "--scope", "workspace", "--dry-run", "-w", str(ws_dir)]
+    )
+    assert args_post.workspace == str(ws_dir)
+
+    out = await _dispatch(args_pre)
     assert out["status"] == "ok"
     assert out["target"] == "cursor"
     assert out["scope"] == "workspace"
@@ -413,12 +419,20 @@ def test_github_workflows_ci_and_release_present() -> None:
     assert release_path.is_file()
 
     ci_text = ci_path.read_text(encoding="utf-8")
+    assert "actions/checkout@v6" in ci_text
+    assert "astral-sh/setup-uv@v8" in ci_text
+    assert 'cache-dependency-glob: "**/pyproject.toml"' in ci_text
     assert "ruff check ." in ci_text
     assert "pytest -q" in ci_text
     assert "uv build" in ci_text
     assert "agy_gemini_notebook/_assets/SKILL.md" in ci_text
 
     release_text = release_path.read_text(encoding="utf-8")
+    assert "actions/checkout@v6" in release_text
+    assert "astral-sh/setup-uv@v8" in release_text
+    assert 'cache-dependency-glob: "**/pyproject.toml"' in release_text
+    assert "actions/upload-artifact@v7" in release_text
+    assert "actions/download-artifact@v8" in release_text
     assert "id-token: write" in release_text
     assert "pypa/gh-action-pypi-publish" in release_text
     assert "uv build" in release_text

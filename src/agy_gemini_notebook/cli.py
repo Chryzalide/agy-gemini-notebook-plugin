@@ -542,6 +542,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Preview planned MCP configuration and skill file changes without writing to disk.",
     )
     p_setup.add_argument(
+        "-w",
+        "--workspace",
+        default=argparse.SUPPRESS,
+        help="Workspace directory for `--scope workspace` and `.agents/notebook.json`.",
+    )
+    p_setup.add_argument(
         "--login",
         action="store_true",
         help="Also connect your Gemini Notebook session (official ADC or browser cookies).",
