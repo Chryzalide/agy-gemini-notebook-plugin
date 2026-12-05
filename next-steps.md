@@ -141,15 +141,15 @@ This section serves as a **self-contained handoff specification** so a new Antig
 
 ---
 
-### Lot 4 (`v1.5.0`) — Multi-Harness Installer (`setup --target`), CLI `--ai` & PyPI Release Packaging — ⏳ NEXT UP (Ready to Execute)
-- [ ] Implement `src/agy_gemini_notebook/harness_setup.py` + `agy-gemini-notebook setup --target antigravity|vscode|cursor|claude|codex [--scope user|workspace] [--dry-run]` (non-destructive MCP JSON merge + installing bundled `SKILL.md`).
-- [ ] Add `agy-gemini-notebook --ai` concise LLM command/compliance reference.
-- [ ] Enrich `pyproject.toml` for PyPI (`classifiers`, `urls`, `all` extra, `[tool.hatch.build.targets.wheel.force-include]` bundling `skills/gemini-notebook/SKILL.md` and `rules/AGENTS.md` under `agy_gemini_notebook/_assets/`).
-- [ ] Add `.github/workflows/ci.yml` (`ruff` + `pytest`) and `.github/workflows/release.yml` (OIDC Trusted Publishing + `uv build` wheel content audit).
+### Lot 4 (`v1.5.0`) — Multi-Harness Installer (`setup --target`), CLI `--ai` & PyPI Release Packaging — ✅ COMPLETED
+- [x] Implemented `src/agy_gemini_notebook/harness_setup.py` + `agy-gemini-notebook setup --target antigravity|vscode|cursor|claude|codex|all [--scope user|workspace] [--dry-run]` (atomic writes, non-destructive JSON and `tomllib`-validated Codex TOML merges, and bundled `SKILL.md` installation across wheel and checkout modes).
+- [x] Added `agy-gemini-notebook --ai` concise LLM command/compliance reference and `--version` flag in `src/agy_gemini_notebook/cli.py`.
+- [x] Enriched `pyproject.toml` for PyPI (`classifiers`, `urls`, `all` extra, `[tool.hatch.build.targets.wheel.force-include]` bundling `skills/gemini-notebook/SKILL.md` and `rules/AGENTS.md` under `agy_gemini_notebook/_assets/`, and explicit `sdist` inclusions/exclusions).
+- [x] Added `.github/workflows/ci.yml` (`ruff` + `pytest` Python 3.11–3.13 matrix & package audit) and `.github/workflows/release.yml` (OIDC Trusted Publishing + `uv build` wheel smoke test & content audit), plus dedicated unit/integration tests in `tests/test_lot4_harness_ai_and_packaging.py` and synchronized `v1.5.0` documentation.
 
 ---
 
-### Lot 5 (`v1.6.0`) — Sidecar UI Artifacts Panel, Keyring Status Badge & Final Polish — ⏳ PLANNED
+### Lot 5 (`v1.6.0`) — Sidecar UI Artifacts Panel, Keyring Status Badge & Final Polish — ⏳ NEXT UP (Ready to Execute)
 - [ ] Add authenticated `GET /api/artifacts` and `POST /api/artifacts/download` endpoints (`X-Sidecar-Token`, loopback origin check, `validate_workspace_output_path`) plus UI controls in `sidecars/notebook_context_panel/`.
 - [ ] Surface Engine 2 storage backend badge (`Keyring` vs `File 0600`) in the Sidecar UI.
 - [ ] Add concise Official-First + Workspace-Bound + 24-Tool positioning comparison section in `README.md`.

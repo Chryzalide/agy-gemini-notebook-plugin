@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  push:
+    branches: [develop, staging, main]
+  pull_request:
+    branches: [develop, staging, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-test:
+    name: Lint & Test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: uv sync --all-extras
+
+      - name: Run Ruff lint
+        run: uv run ruff check .
+
+      - name: Run Pytest suite
+        run: uv run pytest -q
+
+  build-audit:
+    name: Build & Package Content Audit
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Build wheel and sdist
+        run: uv build
+
+      - name: Audit wheel, sdist, and version parity
+        run: |
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import re
+          import tarfile
+          import tomllib
+          import zipfile
+
+          pyproject = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))
+          pkg_version = pyproject["project"]["version"]
+          plugin_version = json.loads(pathlib.Path("plugin.json").read_text(encoding="utf-8"))["version"]
+          init_text = pathlib.Path("src/agy_gemini_notebook/__init__.py").read_text(encoding="utf-8")
+          m = re.search(r'__version__\s*=\s*"([^"]+)"', init_text)
+          assert m and m.group(1) == pkg_version == plugin_version, (
+              f"Version mismatch: pyproject={pkg_version}, plugin={plugin_version}, init={m and m.group(1)}"
+          )
+
+          dist_dir = pathlib.Path("dist")
+          wheels = list(dist_dir.glob("*.whl"))
+          sdists = list(dist_dir.glob("*.tar.gz"))
+          assert len(wheels) == 1, f"Expected 1 wheel, found {wheels}"
+          assert len(sdists) == 1, f"Expected 1 sdist, found {sdists}"
+
+          forbidden_parts = (".agents/", ".notebooklm-auth/", "storage_state.json", "server_info.json")
+          with zipfile.ZipFile(wheels[0]) as zf:
+              names = zf.namelist()
+              assert "agy_gemini_notebook/_assets/SKILL.md" in names, "Missing bundled SKILL.md in wheel"
+              assert "agy_gemini_notebook/_assets/AGENTS.md" in names, "Missing bundled AGENTS.md in wheel"
+              entry_points = [n for n in names if n.endswith(".dist-info/entry_points.txt")]
+              assert entry_points, "Missing entry_points.txt in wheel"
+              ep_text = zf.read(entry_points[0]).decode("utf-8")
+              assert "agy-gemini-notebook =" in ep_text
+              assert "agy-gemini-notebook-mcp =" in ep_text
+              for name in names:
+                  assert not any(bad in name for bad in forbidden_parts), f"Forbidden file in wheel: {name}"
+
+          with tarfile.open(sdists[0], "r:gz") as tf:
+              members = tf.getnames()
+              assert any(m.endswith("/skills/gemini-notebook/SKILL.md") for m in members), "Missing SKILL.md in sdist"
+              assert any(m.endswith("/rules/AGENTS.md") for m in members), "Missing AGENTS.md in sdist"
+              assert any(m.endswith("/LICENSE") for m in members), "Missing LICENSE in sdist"
+              assert any(m.endswith("/README.md") for m in members), "Missing README.md in sdist"
+              for member in members:
+                  assert not any(bad in member for bad in forbidden_parts), f"Forbidden file in sdist: {member}"
+
+          print(f"Package audit passed for version {pkg_version}: {wheels[0].name}, {sdists[0].name}")
+          PY

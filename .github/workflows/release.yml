@@ -1,0 +1,146 @@
+name: Release to PyPI
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      publish_to_pypi:
+        description: "Publish built artifacts to PyPI via OIDC Trusted Publishing"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-audit:
+    name: Build, Verify & Smoke Test Wheel
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Verify version parity across metadata and git tag
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import re
+          import tomllib
+
+          pyproject = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))
+          pkg_version = pyproject["project"]["version"]
+          plugin_version = json.loads(pathlib.Path("plugin.json").read_text(encoding="utf-8"))["version"]
+          init_text = pathlib.Path("src/agy_gemini_notebook/__init__.py").read_text(encoding="utf-8")
+          m = re.search(r'__version__\s*=\s*"([^"]+)"', init_text)
+          assert m and m.group(1) == pkg_version == plugin_version, (
+              f"Version mismatch: pyproject={pkg_version}, plugin={plugin_version}, init={m and m.group(1)}"
+          )
+
+          ref = os.environ.get("GITHUB_REF", "")
+          if ref.startswith("refs/tags/v"):
+              tag_version = ref.removeprefix("refs/tags/v")
+              assert tag_version == pkg_version, (
+                  f"Git tag v{tag_version} does not match package version {pkg_version}"
+              )
+          print(f"Verified version parity: {pkg_version}")
+          PY
+
+      - name: Install dependencies and run tests
+        run: |
+          uv sync --all-extras
+          uv run ruff check .
+          uv run pytest -q
+
+      - name: Build distribution artifacts
+        run: uv build
+
+      - name: Audit wheel and sdist contents
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import tarfile
+          import zipfile
+
+          dist_dir = pathlib.Path("dist")
+          wheels = list(dist_dir.glob("*.whl"))
+          sdists = list(dist_dir.glob("*.tar.gz"))
+          assert len(wheels) == 1 and len(sdists) == 1
+
+          forbidden_parts = (".agents/", ".notebooklm-auth/", "storage_state.json", "server_info.json")
+          with zipfile.ZipFile(wheels[0]) as zf:
+              names = zf.namelist()
+              assert "agy_gemini_notebook/_assets/SKILL.md" in names
+              assert "agy_gemini_notebook/_assets/AGENTS.md" in names
+              for name in names:
+                  assert not any(bad in name for bad in forbidden_parts), f"Forbidden file in wheel: {name}"
+
+          with tarfile.open(sdists[0], "r:gz") as tf:
+              members = tf.getnames()
+              assert any(m.endswith("/skills/gemini-notebook/SKILL.md") for m in members)
+              assert any(m.endswith("/rules/AGENTS.md") for m in members)
+              for member in members:
+                  assert not any(bad in member for bad in forbidden_parts), f"Forbidden file in sdist: {member}"
+          PY
+
+      - name: Smoke test installed wheel CLI (--ai & setup --dry-run)
+        run: |
+          uv venv /tmp/wheel-smoke
+          uv pip install --python /tmp/wheel-smoke/bin/python dist/*.whl
+          /tmp/wheel-smoke/bin/agy-gemini-notebook --version
+          /tmp/wheel-smoke/bin/agy-gemini-notebook --ai | grep -q "Official-First Tri-Engine"
+          mkdir -p /tmp/wheel-ws
+          /tmp/wheel-smoke/bin/agy-gemini-notebook setup --target vscode --scope workspace --dry-run -w /tmp/wheel-ws > /tmp/wheel-setup.json
+          python3 - <<'PY'
+          import json
+          import pathlib
+
+          payload = json.loads(pathlib.Path("/tmp/wheel-setup.json").read_text(encoding="utf-8"))
+          assert payload["status"] == "ok"
+          assert payload["dry_run"] is True
+          assert payload["harness_setup"]["skill"]["source"] == "wheel_asset"
+          assert payload["harness_setup"]["skill"]["action"] == "would_create"
+          assert not list(pathlib.Path("/tmp/wheel-ws").iterdir())
+          print("Wheel smoke test passed cleanly!")
+          PY
+
+      - name: Upload distribution artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish-pypi:
+    name: Publish to PyPI (OIDC Trusted Publishing)
+    needs: build-and-audit
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_to_pypi == true)
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/agy-gemini-notebook-plugin
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Download distribution artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - name: Publish package distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          print-hash: true
+          attestations: true

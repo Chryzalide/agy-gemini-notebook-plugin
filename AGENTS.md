@@ -69,9 +69,13 @@ agy-gemini-notebook-plugin/
 ├── next-steps.md                    # Detailed implementation & testing checklist
 ├── README.md                        # Public open-source documentation
 ├── LICENSE                          # MIT License
-├── pyproject.toml                   # Python package & MCP server entrypoint
+├── pyproject.toml                   # Python package, wheel asset bundling & MCP entrypoint
 ├── plugin.json                      # Antigravity 2 plugin manifest ("Gemini Notebook by Chryzalide")
 ├── mcp_config.json                  # Antigravity 2 MCP server registration
+├── .github/
+│   └── workflows/
+│       ├── ci.yml                   # Multi-Python Ruff, Pytest & wheel/sdist audit CI
+│       └── release.yml              # Tag-triggered wheel smoke test & PyPI OIDC Trusted Publishing
 ├── scripts/
 │   ├── setup.sh                     # Automated 5-step installation & auth setup workflow
 │   └── run_mcp.sh                   # Portable MCP server launcher
@@ -89,9 +93,10 @@ agy-gemini-notebook-plugin/
     └── agy_gemini_notebook/
         ├── __init__.py
         ├── auth_store.py            # Engine 2 credential storage (0600 file & optional OS keyring)
-        ├── cli.py                   # Standalone CLI (setup, status, doctor, auth-storage, invoke, etc.)
+        ├── cli.py                   # Standalone CLI (setup --target, --ai, doctor, auth-storage, invoke, etc.)
         ├── config.py                # Env vars & .agents/notebook.json workspace binding
         ├── doctor.py                # Environment, engine, permissions & Sidecar diagnostic auditor
+        ├── harness_setup.py         # Multi-harness non-destructive MCP & SKILL.md installer
         ├── mcp_server.py            # FastMCP server exposing all notebook tools
         └── engines/
             ├── __init__.py
@@ -123,7 +128,7 @@ Author: **Souryan Augé** (`https://souryan-auge.fr/`)
 - **`staging`**: Pre-production branch dedicated to real-world integration and E2E testing (`origin/staging`).
 - **`main`**: Stable production branch (`origin/main`).
 - **Mandatory Versioning & Changelog in `README.md`**:
-  - Current release baseline: **`v1.4.0`** (`1.4.0` in `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`).
+  - Current release baseline: **`v1.5.0`** (`1.5.0` in `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`).
   - **Every change made to this repository MUST be versioned, documented, explained (why & how), and recorded in the `## 📦 Versioning & Changelog` section of `README.md`.**
 - **100% English Codebase & Docs**: Even when conversing with the user in French, all files in the repository (code, comments, docstrings, UI, `README.md`, `SKILL.md`, commit messages) MUST be written **100% in English**.
 - **Zero Local Path Leaks**: Never commit local machine filesystem paths, usernames, mount points, or private environment details to any tracked file in this public repository.

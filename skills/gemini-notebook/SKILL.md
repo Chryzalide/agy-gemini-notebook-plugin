@@ -49,7 +49,7 @@ Use this skill whenever the user mentions **Gemini Notebook**, **NotebookLM**, *
 
 ### Workflow 0: First-Time Installation, Setup & Authentication
 When the user installs **Gemini Notebook by Chryzalide** or asks to set up / configure the plugin:
-1. **Check Environment Readiness**: Call `notebook_status` (or run `agy-gemini-notebook doctor --human` / `agy-gemini-notebook setup`).
+1. **Check Environment Readiness**: Call `notebook_status` (or run `agy-gemini-notebook doctor --human`, `agy-gemini-notebook --ai` for a concise LLM cheat sheet, or `agy-gemini-notebook setup --target antigravity|vscode|cursor|claude|codex|all [--scope user|workspace] [--dry-run]`).
 2. **Authenticate Engine (Official-First & Compliance-Aware)**:
    - **Engine 1a (Official Consumer API v1 — `notebook.googleapis.com/v1`)**: Set `GCP_PROJECT_ID` and run `notebook_login(official_api=True, project_id="...")` (or `agy-gemini-notebook login --official-api --project <PROJECT_ID>`). Handles CRUD, rename, standard sources, and chunked `UploadSource` up to 200 MiB for personal Google Accounts without browser cookies.
    - **Engine 1b (Official Enterprise — `v1alpha` Discovery Engine)**: Set `GCP_PROJECT_NUMBER` and authenticate via `gcloud auth login` (or `notebook_login(gcloud=True)`) for Google Workspace / Enterprise accounts.

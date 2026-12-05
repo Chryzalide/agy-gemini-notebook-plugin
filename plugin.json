@@ -1,8 +1,8 @@
 {
   "name": "gemini-notebook",
   "displayName": "Gemini Notebook by Chryzalide",
-  "version": "1.4.0",
-  "description": "Tri-Engine Official-First plugin connecting Antigravity 2, VS Code, Cursor & CLI to Gemini Notebooks (Official API v1, GCP Enterprise v1alpha & complementary Q&A / Deep Research).",
+  "version": "1.5.0",
+  "description": "Tri-Engine Official-First plugin connecting Antigravity 2, VS Code, Cursor, Claude Code, Codex & CLI to Gemini Notebooks (Official API v1, GCP Enterprise v1alpha & complementary Q&A / Deep Research).",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Run the Gemini Notebook setup and authentication workflow for this workspace",

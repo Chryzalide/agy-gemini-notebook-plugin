@@ -30,7 +30,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 echo "======================================================================"
-echo " 📓 Gemini Notebook by Chryzalide — Setup Workflow (v1.4.0)"
+echo " 📓 Gemini Notebook by Chryzalide — Setup Workflow (v1.5.0)"
 echo "======================================================================"
 echo ""
 
@@ -181,4 +181,6 @@ echo "    2. Open 'Overview -> Plugins -> Gemini Notebook by Chryzalide'"
 echo "       (or click the sidecar pill link in chat)."
 echo "    3. If not connected yet, click '🔗 Connect Session from Browser'"
 echo "       or run: .venv/bin/agy-gemini-notebook login"
+echo "    4. To configure VS Code, Cursor, Claude Code, or Codex too, run:"
+echo "       .venv/bin/agy-gemini-notebook setup --target all --scope user --dry-run"
 echo "======================================================================"

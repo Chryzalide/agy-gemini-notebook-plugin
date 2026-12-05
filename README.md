@@ -1,11 +1,11 @@
 # 📓 Gemini Notebook by Chryzalide (`agy-gemini-notebook-plugin`)
 
-![Version](https://img.shields.io/badge/version-v1.4.0-blue)
+![Version](https://img.shields.io/badge/version-v1.5.0-blue)
 ![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-green)
 [![Author](https://img.shields.io/badge/author-Souryan%20Aug%C3%A9-purple)](https://souryan-auge.fr/)
 
-**Invoke and pilot Gemini Notebooks (Official API v1, NotebookLM & NotebookLM Enterprise) from Google Antigravity 2, VS Code, Cursor, Claude Code, and the CLI.**
+**Invoke and pilot Gemini Notebooks (Official API v1, NotebookLM & NotebookLM Enterprise) from Google Antigravity 2, VS Code, Cursor, Claude Code, Codex, and the CLI.**
 
 In November 2026, Google launched the official Consumer **Gemini Notebook API** (`notebook.googleapis.com/v1`) and remote MCP (`notebook.googleapis.com/mcp`) in Public Preview—currently covering **write-only ingestion and basic metadata** (no grounded Q&A, no Deep Research, no local file upload via MCP, and no Google Workspace accounts). **`Gemini Notebook by Chryzalide`** (`agy-gemini-notebook-plugin`) bridges that gap under a **Tri-Engine Official-First** architecture: routing supported CRUD & chunked `UploadSource` through Google's official APIs first, while adding **grounded Q&A, autonomous Fast & Deep Research, Studio Artifacts, local `.agents/notebook.json` binding, and the Antigravity 2 Sidecar UI**.
 
@@ -64,10 +64,10 @@ Google's official `notebook.googleapis.com` Public Preview is a welcome step for
 - 🔐 **Optional OS Keyring Credential Storage & Diagnostic `doctor` Audit**:
   - Store Engine 2 browser session cookies in your operating system's native secret store (`NOTEBOOKLM_STORAGE_BACKEND=keyring`, optional `keyring` extra: macOS Keychain, Linux SecretService/KWallet, Windows Credential Locker) instead of leaving plaintext JSON files on disk—with concurrency-safe ephemeral `0600` temp materialization (inside `0700` dirs) wiped in `finally` and one-command migration (`agy-gemini-notebook auth-storage migrate-to-keyring` / `migrate-to-file`).
   - Run `agy-gemini-notebook doctor --human` (or JSON output by default) to audit Python/`.venv`/packages, all three engines (ADC, `notebook.googleapis.com` enablement, `gcloud`), `0600`/`0700` session file permissions, `strict_official_only`, `.agents/notebook.json`, Antigravity 2 plugin symlink, and Sidecar liveness.
-- 🖥️ **Multi-Environment Ready (Antigravity 2 + VS Code + Cursor + CLI)**:
+- 🖥️ **Multi-Environment Ready (Antigravity 2 + VS Code + Cursor + Claude Code + Codex + CLI)**:
   - **Antigravity 2 Plugin**: Native MCP Server + Skill + Grounding Rule + Auxiliary Pane Sidecar UI (**Gemini Notebook by Chryzalide**).
-  - **VS Code / Cursor / Claude Code**: Portable `scripts/run_mcp.sh` wrapper + MCP Resources (`notebook://active`) & Prompts (`invoke_notebook`, `deep_research_notebook`) + `--transport stdio|sse|streamable-http`.
-  - **Standalone CLI (`agy-gemini-notebook`)**: Setup, authenticate, invoke, query, rename, sync files, launch Deep Research, and manage Studio `artifacts` (`list`, `download`, `export`, `revise-slide`, `delete`) from any terminal or agent bash tool.
+  - **1-Command Multi-Harness Installer (`setup --target`)**: Non-destructively configure MCP servers and install bundled `SKILL.md` across `antigravity`, `vscode`, `cursor`, `claude`, `codex`, or `all` in either `--scope user` or `--scope workspace` (with `--dry-run` preview), whether running from a git checkout or a PyPI/`uv tool` wheel.
+  - **Standalone CLI (`agy-gemini-notebook`) & `--ai` Reference**: Run `agy-gemini-notebook --ai` for a concise LLM/agent cheat sheet, or invoke, query, rename, sync files, launch Deep Research, audit with `doctor --human`, and manage Studio `artifacts` from any terminal or agent bash tool.
 
 ---
 
@@ -117,8 +117,8 @@ After ingesting technical documentation or completing a Deep Research session, u
 flowchart LR
     subgraph Harnesses["Agent Harnesses & IDEs"]
         AGY["Antigravity 2 (Plugin + Sidecar)"]
-        VSC["VS Code / Cursor / Claude Code"]
-        CLI["agy-gemini-notebook CLI"]
+        VSC["VS Code / Cursor / Claude Code / Codex"]
+        CLI["agy-gemini-notebook CLI (--ai & setup --target)"]
     end
 
     subgraph Server["Gemini Notebook by Chryzalide"]
@@ -206,6 +206,33 @@ What `./scripts/setup.sh` does automatically:
 
 ---
 
+### Option 1b: PyPI / `uv tool` Install & Multi-Harness Installer (`setup --target`)
+
+Install from PyPI (no git clone required) and configure any supported IDE or coding harness in one command:
+
+```bash
+# Install with uv or pip (includes Engine 2 RPC & OS keyring extras)
+uv tool install "agy-gemini-notebook-plugin[all]"
+# Or with pip:
+pip install "agy-gemini-notebook-plugin[all]"
+
+# Preview non-destructive MCP + SKILL.md installation across harnesses
+agy-gemini-notebook setup --target all --scope user --dry-run
+
+# Configure a specific harness globally (--scope user) or per-repository (--scope workspace)
+agy-gemini-notebook setup --target vscode --scope workspace
+agy-gemini-notebook setup --target cursor --scope user
+agy-gemini-notebook setup --target claude --scope user
+agy-gemini-notebook setup --target codex --scope user
+agy-gemini-notebook setup --target antigravity --scope user
+
+# Print concise LLM/agent command & compliance cheat sheet
+agy-gemini-notebook --ai
+```
+
+> [!NOTE]
+> `agy-gemini-notebook setup --target ...` merges only the `gemini_notebook_mcp` entry into existing JSON (`mcp.json`, `.mcp.json`, `.claude.json`, `mcp_config.json`) or Codex TOML (`config.toml`) files without overwriting sibling servers or comments, and installs the wheel-bundled `SKILL.md` into the target harness's native skills directory.
+
 ### Option 2: Step-by-Step Manual Setup Checklist
 
 If you prefer to execute each setup action manually:
@@ -275,8 +302,19 @@ The agent will automatically:
 
 ## 🔌 Multi-IDE & CLI Usage
 
-### VS Code (GitHub Copilot MCP / Cline / Roo Code) & Cursor
-Add the server to your workspace `.vscode/mcp.json` (or `.cursor/mcp.json`). Because authentication is stored centrally in `~/.notebooklm/storage_state.json` (or via `gcloud`), **connecting your session once works simultaneously across Antigravity 2, VS Code, Cursor, and the CLI**:
+### VS Code, Cursor, Claude Code & Codex (`setup --target`)
+Run the non-destructive multi-harness installer to configure MCP and `SKILL.md` automatically (pass `--dry-run` to preview without writing):
+
+```bash
+agy-gemini-notebook setup --target vscode --scope workspace
+agy-gemini-notebook setup --target cursor --scope user
+agy-gemini-notebook setup --target claude --scope user
+agy-gemini-notebook setup --target codex --scope user
+# Or configure every supported harness at once:
+agy-gemini-notebook setup --target all --scope user --dry-run
+```
+
+If you prefer adding the server manually to `.vscode/mcp.json` (or `.cursor/mcp.json`), authentication is stored centrally in `~/.notebooklm/storage_state.json` (or OS keyring / `gcloud`), so **connecting your session once works simultaneously across Antigravity 2, VS Code, Cursor, Claude Code, Codex, and the CLI**:
 
 ```json
 {
@@ -296,8 +334,12 @@ Add the server to your workspace `.vscode/mcp.json` (or `.cursor/mcp.json`). Bec
 Use the CLI from any terminal or agent shell tool:
 
 ```bash
-# Run the guided setup & health check workflow (imports existing browser session)
+# Print concise LLM/agent command & compliance cheat sheet
+agy-gemini-notebook --ai
+
+# Run the guided setup & health check workflow (or target specific harnesses)
 agy-gemini-notebook setup --login
+agy-gemini-notebook setup --target cursor --scope workspace --dry-run
 
 # Check engine auth, active workspace binding, and compliance notice
 agy-gemini-notebook status
@@ -386,6 +428,18 @@ agy-gemini-notebook artifacts revise-slide <artifact_id> --slide-index 0 --promp
 ## 📦 Versioning & Changelog
 
 This project follows strict, transparent versioning. **Every version update and change made to the repository must be documented, explained, and recorded in this section of `README.md`** (and kept synchronized across `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`).
+
+### `v1.5.0` (2026-12-05) — Multi-Harness Installer (`setup --target`), CLI `--ai` & PyPI Release Packaging
+
+- **Multi-Harness Installer (`src/agy_gemini_notebook/harness_setup.py`, `src/agy_gemini_notebook/cli.py`)**:
+  - **Why**: Teams increasingly switch between **Antigravity 2**, **VS Code**, **Cursor**, **Claude Code**, and **Codex**, and manually hand-editing each harness's MCP config (`servers` vs `mcpServers` vs TOML `[mcp_servers.*]`) and skill directories is error-prone and risks overwriting sibling servers.
+  - **How**: Implemented `harness_setup.py` and extended `agy-gemini-notebook setup` with `--target antigravity|vscode|cursor|claude|codex|all`, `--scope user|workspace`, and `--dry-run`. Added atomic UTF-8 file writes, non-destructive JSON merging (preserving root keys and sibling servers), stdlib `tomllib`-validated Codex TOML merging (preserving comments, sibling tables, and `[mcp_servers.gemini_notebook_mcp.env]` sub-tables), and wheel-or-checkout `SKILL.md` installation while keeping the MCP server surface unchanged at `24` tools.
+- **Token-Efficient Agent Cheat Sheet (`agy-gemini-notebook --ai`, `agy-gemini-notebook --version`)**:
+  - **Why**: Coding agents invoking the CLI via bash needed a compact, self-contained reference covering Tri-Engine Official-First routing, `--confirm` destructive guardrails, workspace path containment, and all CLI subcommands without loading the full `README.md`.
+  - **How**: Added `format_ai_reference()` and top-level `--ai` / `--version` flags in `src/agy_gemini_notebook/cli.py`, keeping the generated Markdown reference concise and immediately actionable.
+- **PyPI Packaging & GitHub Actions CI / OIDC Trusted Publishing (`pyproject.toml`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `tests/test_lot4_harness_ai_and_packaging.py`)**:
+  - **Why**: Users should be able to install the plugin cleanly via `pip install agy-gemini-notebook-plugin[all]` or `uv tool install agy-gemini-notebook-plugin[all]` without cloning the repository, with automated CI verification and zero-secret PyPI publishing.
+  - **How**: Enriched `pyproject.toml` with PyPI classifiers, project URLs, the `all` extra (`rpc` + `keyring`), `[tool.hatch.build.targets.wheel.force-include]` bundling `SKILL.md` and `AGENTS.md` under `agy_gemini_notebook/_assets/`, and explicit `sdist` exclusions (`.agents`, `.notebooklm-auth`, `storage_state.json`, `server_info.json`). Added `.github/workflows/ci.yml` (Python `3.11`/`3.12`/`3.13` Ruff + Pytest matrix and wheel/sdist content audit) and `.github/workflows/release.yml` (tag parity check, isolated wheel smoke test for `--ai` and `setup --dry-run`, and PyPI OIDC Trusted Publishing via `pypa/gh-action-pypi-publish@release/v1`), backed by dedicated tests in `tests/test_lot4_harness_ai_and_packaging.py`.
 
 ### `v1.4.0` (2026-12-04) — Optional OS Keyring Storage & Diagnostic `doctor` Command
 

@@ -4,15 +4,41 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agy-gemini-notebook-plugin"
-version = "1.4.0"
-description = "Open-source Antigravity 2 plugin to connect conversations and workspaces to Gemini Notebooks (NotebookLM & NotebookLM Enterprise)"
+version = "1.5.0"
+description = "Open-source Tri-Engine Official-First MCP server, CLI, and multi-harness plugin (Antigravity 2, VS Code, Cursor, Claude Code, Codex) for Gemini Notebooks (NotebookLM & NotebookLM Enterprise)"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
 authors = [
   { name = "Souryan Augé" }
 ]
-keywords = ["antigravity", "gemini", "notebooklm", "mcp", "google-cloud", "discovery-engine"]
+keywords = [
+  "antigravity",
+  "gemini",
+  "notebooklm",
+  "mcp",
+  "google-cloud",
+  "discovery-engine",
+  "ai-agents",
+  "vscode",
+  "cursor",
+  "claude-code",
+  "codex",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+  "Topic :: Utilities",
+]
 dependencies = [
   "mcp>=1.2.0",
   "httpx>=0.27.0",
@@ -21,6 +47,10 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/Chryzalide/agy-gemini-notebook-plugin"
+Repository = "https://github.com/Chryzalide/agy-gemini-notebook-plugin"
+Documentation = "https://github.com/Chryzalide/agy-gemini-notebook-plugin#readme"
+Issues = "https://github.com/Chryzalide/agy-gemini-notebook-plugin/issues"
+Changelog = "https://github.com/Chryzalide/agy-gemini-notebook-plugin#-versioning--changelog"
 Author = "https://souryan-auge.fr/"
 
 [project.optional-dependencies]
@@ -28,6 +58,10 @@ rpc = [
   "notebooklm-py[cookies]>=0.1.0",
 ]
 keyring = [
+  "keyring>=25.0.0",
+]
+all = [
+  "notebooklm-py[cookies]>=0.1.0",
   "keyring>=25.0.0",
 ]
 dev = [
@@ -42,6 +76,33 @@ agy-gemini-notebook = "agy_gemini_notebook.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agy_gemini_notebook"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"skills/gemini-notebook/SKILL.md" = "agy_gemini_notebook/_assets/SKILL.md"
+"rules/AGENTS.md" = "agy_gemini_notebook/_assets/AGENTS.md"
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "/src",
+  "/skills/gemini-notebook/SKILL.md",
+  "/rules/AGENTS.md",
+  "/scripts",
+  "/sidecars",
+  "/tests",
+  "/plugin.json",
+  "/mcp_config.json",
+  "/pyproject.toml",
+  "/README.md",
+  "/LICENSE",
+]
+exclude = [
+  "/.agents",
+  "/.notebooklm-auth",
+  "/**/__pycache__",
+  "/**/*.pyc",
+  "/**/server_info.json",
+  "/**/storage_state.json",
+]
 
 [tool.ruff]
 line-length = 100
