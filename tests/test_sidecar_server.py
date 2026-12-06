@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import threading
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
@@ -306,6 +308,14 @@ def test_sidecar_ui_uses_namespaced_theme_tokens_and_venv_python() -> None:
     assert "Compliance &amp; Tri-Engine Official-First Notice" in ui_html
     assert '<main id="main-content">' in ui_html
     assert "!e.isComposing" in ui_html
+    assert 'id="rpc-storage-badge"' in ui_html
+    assert 'id="artifacts-card"' in ui_html
+    assert 'id="artifacts-list"' in ui_html
+    assert 'id="artifact-type-filter"' in ui_html
+    assert 'id="artifact-output-dir"' in ui_html
+    assert 'id="refresh-artifacts-btn"' in ui_html
+    assert 'role="list"' in ui_html
+    assert "/api/artifacts/download" in ui_html
 
     for asset_name in (
         "demo.gif",
@@ -435,6 +445,326 @@ def test_sidecar_security_token_origin_containment_and_static_lockdown(
         )
         assert code == 400
         assert "outside the active workspace" in data["error"]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_sidecar_artifacts_endpoints_and_storage_badge_status(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify Lot 5 `/api/status` storage metadata, `/api/artifacts`, and `/api/artifacts/download`."""
+    from agy_gemini_notebook.config import WorkspaceNotebookBinding, save_workspace_binding
+
+    monkeypatch.setenv("SIDECAR_QUIET", "1")
+    ws_dir = tmp_path / "ws"
+    ws_dir.mkdir()
+    nb_home = tmp_path / "nb_home"
+    prof_dir = nb_home / "profiles" / "default"
+    prof_dir.mkdir(parents=True)
+    os.chmod(nb_home, 0o700)
+    os.chmod(nb_home / "profiles", 0o700)
+    os.chmod(prof_dir, 0o700)
+    storage_file = prof_dir / "storage_state.json"
+    storage_file.write_text('{"cookies": []}', encoding="utf-8")
+    os.chmod(storage_file, 0o600)
+
+    monkeypatch.setenv("NOTEBOOKLM_HOME", str(nb_home))
+    monkeypatch.delenv("NOTEBOOKLM_STORAGE_PATH", raising=False)
+    monkeypatch.delenv("NOTEBOOKLM_STORAGE_BACKEND", raising=False)
+    monkeypatch.delenv("NOTEBOOKLM_AUTH_JSON", raising=False)
+
+    server_mod = _load_server_module()
+    calls: list[dict[str, Any]] = []
+    mode_state = {"behavior": "ok"}
+
+    async def fake_notebook_artifacts(**kwargs: Any) -> dict[str, Any]:
+        calls.append(kwargs)
+        action = kwargs.get("action")
+        if action == "list":
+            if mode_state["behavior"] == "auth_required":
+                return {
+                    "status": "auth_required",
+                    "error": "Session missing",
+                    "remediation": "Connect Engine 2",
+                }
+            if mode_state["behavior"] == "strict":
+                return {
+                    "status": "official_api_limitation",
+                    "capability": "list_artifacts",
+                    "message": "Blocked by NOTEBOOK_STRICT_OFFICIAL_ONLY=1",
+                    "remediation": "Disable strict mode",
+                }
+            artifacts = [
+                {
+                    "artifactId": "art-slides-1",
+                    "title": "Executive Deck",
+                    "kind": "slide_deck",
+                    "status": "completed",
+                },
+                {
+                    "artifactId": "art-evil-1",
+                    "title": "../../../.env",
+                    "kind": "report",
+                    "status": "completed",
+                },
+                {
+                    "artifactId": "art-pending-1",
+                    "title": "Podcast Draft",
+                    "kind": "audio",
+                    "status": "in_progress",
+                    "durationSeconds": 125.0,
+                },
+            ]
+            art_type = kwargs.get("artifact_type")
+            if art_type:
+                artifacts = [a for a in artifacts if a["kind"] == art_type]
+            return {
+                "engine": "rpc_bridge",
+                "notebookId": kwargs.get("notebook_id"),
+                "count": len(artifacts),
+                "artifacts": artifacts,
+            }
+        if action == "download":
+            return {
+                "status": "downloaded",
+                "notebookId": kwargs.get("notebook_id") or "nb-lot5",
+                "artifactType": kwargs.get("artifact_type"),
+                "artifactId": kwargs.get("artifact_id"),
+                "outputPath": kwargs.get("output_path"),
+                "engine": "rpc_bridge",
+            }
+        raise AssertionError(f"Unexpected action: {action}")
+
+    monkeypatch.setattr(server_mod, "notebook_artifacts", fake_notebook_artifacts)
+
+    httpd = server_mod.create_server("127.0.0.1", 0, workspace_dir=str(ws_dir))
+    port = httpd.server_address[1]
+    base_url = f"http://127.0.0.1:{port}"
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        # 1. Storage metadata in /api/status for file 0600, insecure 0644, and keyring mode
+        code, st_ok = _http_json(f"{base_url}/api/status")
+        assert code == 200
+        assert st_ok["rpc_bridge"]["storage_backend"] == "file"
+        assert st_ok["rpc_bridge"]["storage_permissions_ok"] is True
+        assert st_ok["rpc_bridge"]["storage_file_mode"] == "0600"
+        assert st_ok["rpc_bridge"]["env_auth_json_set"] is False
+        assert st_ok["rpc_bridge"]["keyring_service"] == "agy-gemini-notebook"
+        assert st_ok["rpc_bridge"]["keyring_username"] == "profile:default"
+
+        os.chmod(storage_file, 0o644)
+        code, st_warn = _http_json(f"{base_url}/api/status")
+        assert code == 200
+        assert st_warn["rpc_bridge"]["storage_permissions_ok"] is False
+        assert st_warn["rpc_bridge"]["storage_file_mode"] == "0644"
+
+        monkeypatch.setenv("NOTEBOOKLM_STORAGE_BACKEND", "keyring")
+        code, st_kr = _http_json(f"{base_url}/api/status")
+        assert code == 200
+        assert st_kr["rpc_bridge"]["storage_backend"] == "keyring"
+        monkeypatch.delenv("NOTEBOOKLM_STORAGE_BACKEND", raising=False)
+
+        # 2. Unattached GET /api/artifacts
+        code, unattached = _http_json(f"{base_url}/api/artifacts")
+        assert code == 200
+        assert unattached["status"] == "unattached"
+        assert unattached["artifacts"] == []
+
+        # 3. Attach notebook and list/filter artifacts
+        save_workspace_binding(
+            WorkspaceNotebookBinding(notebook_id="nb-lot5", title="Lot 5 Notebook"),
+            workspace_dir=ws_dir,
+        )
+        code, listed = _http_json(f"{base_url}/api/artifacts")
+        assert code == 200
+        assert listed["status"] == "ok"
+        assert listed["count"] == 3
+        slides = listed["artifacts"][0]
+        assert slides["availableFormats"] == ["pdf", "pptx"]
+        assert slides["defaultFilename"] == "executive-deck.pdf"
+        assert slides["suggestedPath"] == "docs/artifacts/executive-deck.pdf"
+        assert slides["downloadable"] is True
+
+        evil = listed["artifacts"][1]
+        assert evil["defaultFilename"] == "env.md"
+        assert evil["suggestedPath"] == "docs/artifacts/env.md"
+
+        pending = listed["artifacts"][2]
+        assert pending["downloadable"] is False
+
+        # Filter by artifact_type
+        code, filtered = _http_json(f"{base_url}/api/artifacts?artifact_type=slide_deck")
+        assert code == 200
+        assert filtered["count"] == 1
+        assert filtered["artifacts"][0]["artifactId"] == "art-slides-1"
+
+        # Invalid artifact_type returns 400
+        code, bad_filter = _http_json(f"{base_url}/api/artifacts?artifact_type=invalid_kind")
+        assert code == 400
+        assert "Unsupported artifact_type" in bad_filter["error"]
+
+        # auth_required and official_api_limitation passthrough
+        mode_state["behavior"] = "auth_required"
+        code, auth_res = _http_json(f"{base_url}/api/artifacts")
+        assert code == 200
+        assert auth_res["status"] == "auth_required"
+
+        mode_state["behavior"] = "strict"
+        code, strict_res = _http_json(f"{base_url}/api/artifacts")
+        assert code == 200
+        assert strict_res["status"] == "official_api_limitation"
+        assert strict_res["capability"] == "list_artifacts"
+        mode_state["behavior"] = "ok"
+
+        # 4. POST /api/artifacts/download success & validation
+        code, dl_res = _http_json(
+            f"{base_url}/api/artifacts/download",
+            method="POST",
+            payload={
+                "artifact_type": "slide_deck",
+                "artifact_id": "art-slides-1",
+                "output_path": "docs/artifacts/deck.pptx",
+                "output_format": "pptx",
+            },
+        )
+        assert code == 200
+        assert dl_res["status"] == "downloaded"
+        assert dl_res["relativeOutputPath"] == "docs/artifacts/deck.pptx"
+
+        # Validation failures return 400
+        for bad_payload in (
+            {"output_path": "docs/out.pdf"},
+            {"artifact_type": "slide_deck"},
+            {"artifact_type": "invalid_kind", "output_path": "docs/out.pdf"},
+            {
+                "artifact_type": "slide_deck",
+                "output_path": "docs/out.exe",
+                "output_format": "exe",
+            },
+        ):
+            code, err_res = _http_json(
+                f"{base_url}/api/artifacts/download",
+                method="POST",
+                payload=bad_payload,
+            )
+            assert code == 400
+            assert err_res["status"] == "error"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_sidecar_artifacts_security_token_origin_and_output_containment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify X-Sidecar-Token, Origin checks, workspace pinning, and output containment on artifact endpoints."""
+    monkeypatch.setenv("SIDECAR_QUIET", "1")
+    ws_dir = tmp_path / "workspace"
+    ws_dir.mkdir()
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    (ws_dir / "link_outside").symlink_to(outside_dir)
+
+    server_mod = _load_server_module()
+    mock_artifacts = AsyncMock()
+    monkeypatch.setattr(server_mod, "notebook_artifacts", mock_artifacts)
+
+    httpd = server_mod.create_server(
+        "127.0.0.1",
+        0,
+        workspace_dir=str(ws_dir),
+        auth_token="lot5-sidecar-token",
+    )
+    port = httpd.server_address[1]
+    base_url = f"http://127.0.0.1:{port}"
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+
+    def _req(
+        path: str,
+        method: str = "GET",
+        payload: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        body = json.dumps(payload).encode("utf-8") if payload is not None else None
+        req_headers = dict(headers or {})
+        if body is not None:
+            req_headers.setdefault("Content-Type", "application/json")
+        req = Request(f"{base_url}{path}", data=body, headers=req_headers, method=method)
+        try:
+            with _DIRECT_OPENER.open(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    valid_headers = {"X-Sidecar-Token": "lot5-sidecar-token"}
+
+    try:
+        # 1. Missing X-Sidecar-Token -> 401
+        code, _ = _req("/api/artifacts")
+        assert code == 401
+        code, _ = _req(
+            "/api/artifacts/download",
+            method="POST",
+            payload={"artifact_type": "report", "output_path": "docs/report.md"},
+        )
+        assert code == 401
+
+        # 2. Cross-origin request -> 403 even with valid token
+        code, _ = _req(
+            "/api/artifacts",
+            headers={**valid_headers, "Origin": "https://evil.example"},
+        )
+        assert code == 403
+        code, _ = _req(
+            "/api/artifacts/download",
+            method="POST",
+            payload={"artifact_type": "report", "output_path": "docs/report.md"},
+            headers={**valid_headers, "Origin": "https://evil.example"},
+        )
+        assert code == 403
+
+        # 3. Workspace escape -> 400
+        code, data = _req("/api/artifacts?workspace_dir=/tmp", headers=valid_headers)
+        assert code == 400
+        assert "outside the configured server workspace" in data["error"]
+
+        code, data = _req(
+            "/api/artifacts/download",
+            method="POST",
+            payload={
+                "workspace_dir": "/tmp",
+                "artifact_type": "report",
+                "output_path": "docs/report.md",
+            },
+            headers=valid_headers,
+        )
+        assert code == 400
+        assert "outside the configured server workspace" in data["error"]
+
+        # 4. Path traversal, symlink escape, and protected files -> 400 (and never call notebook_artifacts)
+        for bad_output in (
+            "../escape.pdf",
+            "link_outside/pwned.pdf",
+            ".env",
+            ".git/config",
+            ".agents/notebook.json",
+            "server_info.json",
+        ):
+            code, data = _req(
+                "/api/artifacts/download",
+                method="POST",
+                payload={"artifact_type": "report", "output_path": bad_output},
+                headers=valid_headers,
+            )
+            assert code == 400, f"Expected 400 for {bad_output!r}, got {code}: {data}"
+
+        mock_artifacts.assert_not_awaited()
     finally:
         httpd.shutdown()
         httpd.server_close()

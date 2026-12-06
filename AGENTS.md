@@ -11,7 +11,7 @@ In the consumer **Gemini Web** app, users can attach a **Gemini Notebook (Notebo
 This open-source plugin brings **first-class Gemini Notebook integration** to Antigravity 2 by combining:
 1. **An MCP Server (`gemini_notebook_mcp`)** exposing tools to list, create, attach, sync workspace files into, and query Gemini Notebooks.
 2. **An Antigravity 2 Skill (`skills/gemini-notebook/SKILL.md`) & Rule (`rules/AGENTS.md`)** so the agent knows how to automatically ground its answers in the workspace's active notebook (`.agents/notebook.json`).
-3. **An Antigravity 2 Sidecar UI (`sidecars/notebook_context_panel/`)** in the Auxiliary Pane (`SIDECAR_UI_ENTRYPOINT_AUX_PANE`) allowing 1-click selection of active notebooks and source toggles (`sidecar://gemini-notebook/notebook_context_panel/ui.html`).
+3. **An Antigravity 2 Sidecar UI (`sidecars/notebook_context_panel/`)** in the Auxiliary Pane (`SIDECAR_UI_ENTRYPOINT_AUX_PANE`) allowing 1-click selection of active notebooks, source toggles, live Studio Artifacts browsing/workspace-safe downloads, and Engine 2 Keyring/File storage visibility (`sidecar://gemini-notebook/notebook_context_panel/ui.html`).
 
 ---
 
@@ -87,8 +87,8 @@ agy-gemini-notebook-plugin/
 ├── sidecars/
 │   └── notebook_context_panel/
 │       ├── sidecar.json             # Sidecar UI definition (Aux Pane)
-│       ├── server.py                # Local HTTP server for the Sidecar UI
-│       └── ui.html                  # Interactive Notebook selector & source toggle UI
+│       ├── server.py                # Local HTTP server for the Sidecar UI (status, sources, artifacts)
+│       └── ui.html                  # Interactive Notebook, Source Filter, Studio Artifacts & Keyring UI
 └── src/
     └── agy_gemini_notebook/
         ├── __init__.py
@@ -128,7 +128,7 @@ Author: **Souryan Augé** (`https://souryan-auge.fr/`)
 - **`staging`**: Pre-production branch dedicated to real-world integration and E2E testing (`origin/staging`).
 - **`main`**: Stable production branch (`origin/main`).
 - **Mandatory Versioning & Changelog in `README.md`**:
-  - Current release baseline: **`v1.5.2`** (`1.5.2` in `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`).
+  - Current release baseline: **`v1.6.0`** (`1.6.0` in `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`).
   - **Every change made to this repository MUST be versioned, documented, explained (why & how), and recorded in the `## 📦 Versioning & Changelog` section of `README.md`.**
 - **100% English Codebase & Docs**: Even when conversing with the user in French, all files in the repository (code, comments, docstrings, UI, `README.md`, `SKILL.md`, commit messages) MUST be written **100% in English**.
 - **Zero Local Path Leaks**: Never commit local machine filesystem paths, usernames, mount points, or private environment details to any tracked file in this public repository.

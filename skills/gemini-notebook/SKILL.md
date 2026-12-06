@@ -55,7 +55,7 @@ When the user installs **Gemini Notebook by Chryzalide** or asks to set up / con
    - **Engine 1b (Official Enterprise — `v1alpha` Discovery Engine)**: Set `GCP_PROJECT_NUMBER` and authenticate via `gcloud auth login` (or `notebook_login(gcloud=True)`) for Google Workspace / Enterprise accounts.
    - **Engine 2 (Complementary RPC Bridge — `notebooklm.google.com` Grey Area)**: Call `notebook_login(browser_cookies="auto")` only when Q&A, Deep Research, full-text search, Studio artifacts, or consumer delete/share are needed (or set `NOTEBOOK_STRICT_OFFICIAL_ONLY=1` to disable Engine 2 completely). Remind the user that Engine 2 calls undocumented `notebooklm.google.com` web RPCs (Terms of Service grey area—use at their own discretion).
 3. **Bind or Create a Workspace Notebook**: Call `notebook_list` and `notebook_attach`, or `notebook_create(title="...", attach_to_workspace=True)`.
-4. **Open Sidecar UI**: Surface `[Gemini Notebook by Chryzalide](sidecar://gemini-notebook/notebook_context_panel/ui.html)` (note: after a fresh plugin install, remind the user to reload/restart Antigravity 2 once so the Sidecar server starts).
+4. **Open Sidecar UI**: Surface `[Gemini Notebook by Chryzalide](sidecar://gemini-notebook/notebook_context_panel/ui.html)` so the user can switch notebooks, filter sources, browse/download Studio artifacts safely into the workspace, and inspect Engine 2 Keyring/`0600` file storage status (note: after a fresh plugin install, remind the user to reload/restart Antigravity 2 once so the Sidecar server starts).
 
 ### Workflow A: Invoking a Notebook to Ground a Coding Task
 1. Call `notebook_invoke(target="...", question="...")` (or `notebook_status` + `notebook_query`).

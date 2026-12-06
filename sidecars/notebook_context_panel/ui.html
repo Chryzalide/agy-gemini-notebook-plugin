@@ -123,6 +123,8 @@
       border: 1px solid var(--nb-border);
       border-radius: 6px;
       padding: 4px 8px;
+      min-block-size: 28px;
+      min-inline-size: 28px;
       font-size: 12px;
       cursor: pointer;
       line-height: 1.2;
@@ -201,6 +203,15 @@
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+
+    .engine-badges {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 4px;
+      flex-shrink: 0;
     }
 
     .field-row {
@@ -519,13 +530,95 @@
       margin-top: 0;
       flex: 1;
     }
+
+    .artifact-controls {
+      display: flex;
+      gap: 8px;
+      align-items: flex-end;
+      flex-wrap: wrap;
+    }
+
+    .artifact-field {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      flex: 1;
+      min-width: 120px;
+    }
+
+    .artifact-list {
+      list-style: none;
+      padding: 0;
+      margin: 8px 0 0 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 260px;
+      overflow-y: auto;
+    }
+
+    .artifact-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: var(--nb-card-elevated);
+      border: 1px solid var(--nb-border);
+    }
+
+    .artifact-info {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .artifact-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--nb-text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .artifact-sub {
+      font-size: 11px;
+      color: var(--nb-text-secondary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .artifact-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .artifact-format-select {
+      width: auto;
+      padding: 4px 6px;
+      font-size: 11px;
+      min-block-size: 30px;
+    }
+
+    .artifact-download-btn {
+      padding: 4px 8px;
+      font-size: 11px;
+      min-block-size: 30px;
+    }
   </style>
 </head>
 <body>
   <header class="header">
     <div class="header-title">
       <h1>📓 Gemini Notebook by Chryzalide</h1>
-      <span id="active-engine-badge" class="badge">Tri-Engine v1.5.2</span>
+      <span id="active-engine-badge" class="badge">Tri-Engine v1.6.0</span>
     </div>
     <div class="header-actions">
       <button id="refresh-btn" class="icon-btn" type="button" title="Refresh status and notebooks">
@@ -569,7 +662,10 @@
           <span class="engine-name">Engine 2 • RPC Bridge (Q&amp;A, Deep Research &amp; Studio)</span>
           <span id="rpc-engine-sub" class="engine-sub">Checking notebooklm-py session…</span>
         </div>
-        <span id="rpc-engine-badge" class="badge">Checking…</span>
+        <div class="engine-badges">
+          <span id="rpc-storage-badge" class="badge" title="Engine 2 credential storage backend">🔒 File 0600</span>
+          <span id="rpc-engine-badge" class="badge">Checking…</span>
+        </div>
       </div>
     </div>
 
@@ -704,6 +800,61 @@
     </details>
   </div>
 
+  <!-- 3b. Studio Artifacts Panel -->
+  <div id="artifacts-card" class="card">
+    <div class="card-header">
+      <h2>Studio Artifacts</h2>
+      <div class="engine-badges">
+        <span id="artifacts-count-badge" class="badge">0 artifacts</span>
+        <button
+          id="refresh-artifacts-btn"
+          class="icon-btn"
+          type="button"
+          aria-label="Refresh Studio artifacts"
+          title="Refresh Studio artifacts"
+        >
+          ↻
+        </button>
+      </div>
+    </div>
+
+    <div class="artifact-controls">
+      <div class="artifact-field">
+        <label for="artifact-type-filter" class="engine-sub">Filter type:</label>
+        <select id="artifact-type-filter" name="artifact_type_filter" class="select-input">
+          <option value="">All types</option>
+          <option value="audio">Audio Overview</option>
+          <option value="video">Video</option>
+          <option value="report">Report / Briefing</option>
+          <option value="slide_deck">Slide Deck</option>
+          <option value="data_table">Data Table</option>
+          <option value="infographic">Infographic</option>
+          <option value="mind_map">Mind Map</option>
+          <option value="quiz">Quiz</option>
+          <option value="flashcards">Flashcards</option>
+        </select>
+      </div>
+      <div class="artifact-field">
+        <label for="artifact-output-dir" class="engine-sub">Workspace folder:</label>
+        <input
+          id="artifact-output-dir"
+          name="artifact_output_dir"
+          class="text-input"
+          type="text"
+          value="docs/artifacts"
+          placeholder="docs/artifacts"
+          autocorrect="off"
+          autocapitalize="none"
+          spellcheck="false"
+        />
+      </div>
+    </div>
+
+    <ul id="artifacts-list" class="artifact-list" role="list">
+      <li class="muted-note">Attach a notebook to browse and download Studio artifacts.</li>
+    </ul>
+  </div>
+
   <!-- 4. Sync Workspace Docs Quick Action -->
   <div class="card">
     <div class="card-header">
@@ -746,6 +897,7 @@
       notebooks: [],
       sources: [],
       activeSourceIds: [],
+      artifacts: [],
       workspaceDocs: [],
     };
 
@@ -758,6 +910,7 @@
       gcpSub: document.getElementById("gcp-engine-sub"),
       gcpBadge: document.getElementById("gcp-engine-badge"),
       rpcSub: document.getElementById("rpc-engine-sub"),
+      rpcStorageBadge: document.getElementById("rpc-storage-badge"),
       rpcBadge: document.getElementById("rpc-engine-badge"),
       officialProjectInput: document.getElementById("official-project-input"),
       loginOfficialV1Btn: document.getElementById("login-official-v1-btn"),
@@ -778,6 +931,12 @@
       sourcesList: document.getElementById("sources-list"),
       summaryDetails: document.getElementById("notebook-summary-details"),
       summaryText: document.getElementById("notebook-summary-text"),
+      artifactsCard: document.getElementById("artifacts-card"),
+      artifactsCountBadge: document.getElementById("artifacts-count-badge"),
+      refreshArtifactsBtn: document.getElementById("refresh-artifacts-btn"),
+      artifactTypeFilter: document.getElementById("artifact-type-filter"),
+      artifactOutputDir: document.getElementById("artifact-output-dir"),
+      artifactsList: document.getElementById("artifacts-list"),
       docsList: document.getElementById("workspace-docs-list"),
       syncDocsBtn: document.getElementById("sync-docs-btn"),
       toast: document.getElementById("status-toast"),
@@ -870,6 +1029,37 @@
         els.gcpBadge.textContent = "Not Configured";
         els.gcpBadge.className = "badge";
         els.gcpSub.textContent = "Set GCP_PROJECT_NUMBER for Enterprise REST";
+      }
+
+      if (els.rpcStorageBadge) {
+        const storageBackend = rpc.storage_backend || "file";
+        if (rpc.env_auth_json_set) {
+          els.rpcStorageBadge.textContent = "⚡ Env JSON";
+          els.rpcStorageBadge.className = "badge ok";
+          els.rpcStorageBadge.title = "Engine 2 session loaded from NOTEBOOKLM_AUTH_JSON";
+        } else if (storageBackend === "keyring") {
+          if (rpc.keyring_installed) {
+            els.rpcStorageBadge.textContent = "🔐 Keyring";
+            els.rpcStorageBadge.className = "badge ok";
+            els.rpcStorageBadge.title = `OS Keyring (${rpc.keyring_service || "agy-gemini-notebook"} / ${rpc.keyring_username || "profile:default"})`;
+          } else {
+            els.rpcStorageBadge.textContent = "⚠️ Keyring missing";
+            els.rpcStorageBadge.className = "badge err";
+            els.rpcStorageBadge.title = "NOTEBOOKLM_STORAGE_BACKEND=keyring set, but keyring package is not installed";
+          }
+        } else if (storageBackend === "invalid") {
+          els.rpcStorageBadge.textContent = "⚠️ Invalid Storage";
+          els.rpcStorageBadge.className = "badge err";
+          els.rpcStorageBadge.title = "Invalid NOTEBOOKLM_STORAGE_BACKEND value";
+        } else if (rpc.storage_permissions_ok === false) {
+          els.rpcStorageBadge.textContent = "⚠️ File perms";
+          els.rpcStorageBadge.className = "badge warn";
+          els.rpcStorageBadge.title = `Session file permissions are ${rpc.storage_file_mode || "insecure"} (expected 0600)`;
+        } else {
+          els.rpcStorageBadge.textContent = "🔒 File 0600";
+          els.rpcStorageBadge.className = rpc.has_saved_session ? "badge ok" : "badge";
+          els.rpcStorageBadge.title = "Engine 2 session stored in owner-only 0600 storage_state.json";
+        }
       }
 
       if (rpc.notebooklm_py_installed && rpc.has_saved_session) {
@@ -1112,6 +1302,203 @@
       }
     }
 
+    function formatArtifactDuration(seconds) {
+      if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) {
+        return "";
+      }
+      const mins = Math.floor(seconds / 60);
+      const secs = Math.round(seconds % 60);
+      return mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
+    }
+
+    function resolveArtifactOutputPath(artifact, selectedFormat) {
+      const rawDir = (els.artifactOutputDir && els.artifactOutputDir.value.trim()) || "docs/artifacts";
+      const cleanDir = rawDir.replace(/\/+$/, "") || "docs/artifacts";
+      let filename = artifact.defaultFilename || `${artifact.artifactId || artifact.kind || "artifact"}.bin`;
+      if (selectedFormat) {
+        const formatExtMap = {
+          pdf: ".pdf",
+          pptx: ".pptx",
+          json: ".json",
+          markdown: ".md",
+          html: ".html",
+        };
+        const ext = formatExtMap[selectedFormat];
+        if (ext) {
+          filename = filename.replace(/\.[^.]+$/, "") + ext;
+        }
+      }
+      return `${cleanDir}/${filename}`;
+    }
+
+    function renderArtifactsList(payload) {
+      const items = Array.isArray(payload.artifacts) ? payload.artifacts : [];
+      state.artifacts = items;
+      els.artifactsCountBadge.textContent = `${items.length} artifact${items.length === 1 ? "" : "s"}`;
+      els.artifactsList.innerHTML = "";
+
+      if (payload.status === "unattached") {
+        const li = document.createElement("li");
+        li.className = "muted-note";
+        li.textContent = "Attach a notebook to browse and download Studio artifacts.";
+        els.artifactsList.appendChild(li);
+        return;
+      }
+
+      if (payload.status === "official_api_limitation") {
+        const li = document.createElement("li");
+        li.className = "muted-note";
+        li.textContent =
+          "Studio Artifacts are disabled in Strict Official-Only mode (NOTEBOOK_STRICT_OFFICIAL_ONLY=1).";
+        els.artifactsList.appendChild(li);
+        return;
+      }
+
+      if (payload.status === "auth_required") {
+        const li = document.createElement("li");
+        li.className = "muted-note";
+        li.textContent =
+          "Connect Engine 2 (RPC Bridge) above to list and download Studio artifacts.";
+        els.artifactsList.appendChild(li);
+        return;
+      }
+
+      if (items.length === 0) {
+        const li = document.createElement("li");
+        li.className = "muted-note";
+        li.textContent =
+          "No Studio artifacts found for this filter. Ask the agent to generate one in chat.";
+        els.artifactsList.appendChild(li);
+        return;
+      }
+
+      for (const art of items) {
+        const li = document.createElement("li");
+        li.className = "artifact-item";
+
+        const info = document.createElement("div");
+        info.className = "artifact-info";
+
+        const titleSpan = document.createElement("span");
+        titleSpan.className = "artifact-title";
+        titleSpan.title = art.title || art.artifactId || "Artifact";
+        titleSpan.textContent = art.title || art.artifactId || "Untitled Artifact";
+
+        const subParts = [art.kind || "artifact", art.status || "ready"];
+        const dur = formatArtifactDuration(art.durationSeconds);
+        if (dur) subParts.push(dur);
+
+        const subSpan = document.createElement("span");
+        subSpan.className = "artifact-sub";
+        subSpan.textContent = subParts.join(" • ");
+
+        info.appendChild(titleSpan);
+        info.appendChild(subSpan);
+
+        const actions = document.createElement("div");
+        actions.className = "artifact-actions";
+
+        let formatSelect = null;
+        if (Array.isArray(art.availableFormats) && art.availableFormats.length > 1) {
+          formatSelect = document.createElement("select");
+          formatSelect.className = "select-input artifact-format-select";
+          formatSelect.setAttribute(
+            "aria-label",
+            `Download format for ${art.title || art.artifactId || "artifact"}`
+          );
+          for (const fmt of art.availableFormats) {
+            const opt = document.createElement("option");
+            opt.value = fmt;
+            opt.textContent = fmt.toUpperCase();
+            formatSelect.appendChild(opt);
+          }
+          actions.appendChild(formatSelect);
+        }
+
+        const dlBtn = document.createElement("button");
+        dlBtn.type = "button";
+        dlBtn.className = "btn inline primary artifact-download-btn";
+        dlBtn.textContent = "⬇ Download";
+        dlBtn.setAttribute(
+          "aria-label",
+          `Download ${art.title || art.artifactId || "artifact"}`
+        );
+        dlBtn.disabled = !art.downloadable;
+        dlBtn.addEventListener("click", () => {
+          const fmt = formatSelect
+            ? formatSelect.value
+            : Array.isArray(art.availableFormats) && art.availableFormats.length === 1
+              ? art.availableFormats[0]
+              : null;
+          handleDownloadArtifact(art, fmt, dlBtn);
+        });
+        actions.appendChild(dlBtn);
+
+        li.appendChild(info);
+        li.appendChild(actions);
+        els.artifactsList.appendChild(li);
+      }
+    }
+
+    async function loadActiveNotebookArtifacts(notebookId) {
+      if (!notebookId) {
+        renderArtifactsList({ status: "unattached", artifacts: [] });
+        return;
+      }
+      const typeFilter = (els.artifactTypeFilter && els.artifactTypeFilter.value) || "";
+      const params = new URLSearchParams({ id: notebookId });
+      if (typeFilter) {
+        params.set("artifact_type", typeFilter);
+      }
+      try {
+        const data = await fetchJson(`/api/artifacts?${params.toString()}`);
+        renderArtifactsList(data);
+      } catch (err) {
+        els.artifactsList.innerHTML = "";
+        const li = document.createElement("li");
+        li.className = "muted-note";
+        li.textContent = `Unable to fetch Studio artifacts: ${err.message}`;
+        els.artifactsList.appendChild(li);
+      }
+    }
+
+    async function handleDownloadArtifact(artifact, outputFormat, buttonEl) {
+      if (!state.attachedNotebook || !state.attachedNotebook.notebook_id) {
+        showToast("Attach a notebook first before downloading artifacts.", "err");
+        return;
+      }
+      const outputPath = resolveArtifactOutputPath(artifact, outputFormat);
+      const originalText = buttonEl.textContent;
+      buttonEl.disabled = true;
+      buttonEl.textContent = "⏳ Downloading…";
+      try {
+        const res = await fetchJson("/api/artifacts/download", {
+          method: "POST",
+          body: JSON.stringify({
+            notebook_id: state.attachedNotebook.notebook_id,
+            artifact_type: artifact.kind,
+            artifact_id: artifact.artifactId || null,
+            output_path: outputPath,
+            output_format: outputFormat || null,
+          }),
+        });
+        if (res.status === "auth_required") {
+          showToast("Authentication required: connect Engine 2 above before downloading.", "err");
+          return;
+        }
+        if (res.status === "official_api_limitation") {
+          showToast("Artifact download is blocked in Strict Official-Only mode.", "err");
+          return;
+        }
+        showToast(`Saved artifact to ${res.relativeOutputPath || outputPath}`, "ok");
+      } catch (err) {
+        showToast(`Artifact download failed: ${err.message}`, "err");
+      } finally {
+        buttonEl.disabled = !artifact.downloadable;
+        buttonEl.textContent = originalText;
+      }
+    }
+
     async function refreshAll() {
       els.refreshBtn.disabled = true;
       try {
@@ -1131,7 +1518,10 @@
         renderNotebooksDropdown();
 
         const activeId = state.attachedNotebook && state.attachedNotebook.notebook_id;
-        await loadActiveNotebookSources(activeId);
+        await Promise.all([
+          loadActiveNotebookSources(activeId),
+          loadActiveNotebookArtifacts(activeId),
+        ]);
       } catch (err) {
         showToast(`Status check failed: ${err.message}`, "err");
       } finally {
@@ -1153,7 +1543,10 @@
         });
         renderWorkspaceBinding(res.binding);
         showToast(`Attached notebook "${res.binding.title || notebookId}"`, "ok");
-        await loadActiveNotebookSources(notebookId);
+        await Promise.all([
+          loadActiveNotebookSources(notebookId),
+          loadActiveNotebookArtifacts(notebookId),
+        ]);
       } catch (err) {
         showToast(`Attach failed: ${err.message}`, "err");
       }
@@ -1390,6 +1783,18 @@
       }
     });
     els.syncDocsBtn.addEventListener("click", handleSyncWorkspaceDocs);
+    if (els.refreshArtifactsBtn) {
+      els.refreshArtifactsBtn.addEventListener("click", () => {
+        const activeId = state.attachedNotebook && state.attachedNotebook.notebook_id;
+        loadActiveNotebookArtifacts(activeId);
+      });
+    }
+    if (els.artifactTypeFilter) {
+      els.artifactTypeFilter.addEventListener("change", () => {
+        const activeId = state.attachedNotebook && state.attachedNotebook.notebook_id;
+        loadActiveNotebookArtifacts(activeId);
+      });
+    }
 
     document.addEventListener("DOMContentLoaded", refreshAll);
   </script>

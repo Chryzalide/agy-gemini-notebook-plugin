@@ -1,6 +1,6 @@
 # 📓 Gemini Notebook by Chryzalide (`agy-gemini-notebook-plugin`)
 
-![Version](https://img.shields.io/badge/version-v1.5.2-blue)
+![Version](https://img.shields.io/badge/version-v1.6.0-blue)
 [![PyPI](https://img.shields.io/pypi/v/agy-gemini-notebook-plugin?color=3776AB&logo=pypi&logoColor=white)](https://pypi.org/project/agy-gemini-notebook-plugin/)
 [![CI](https://github.com/Chryzalide/agy-gemini-notebook-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/Chryzalide/agy-gemini-notebook-plugin/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)
@@ -38,6 +38,17 @@ In November 2026, Google launched the official Consumer **Gemini Notebook API** 
 
 Google's official `notebook.googleapis.com` Public Preview is a welcome step for basic notebook provisioning, but for coding agents and daily research workflows it remains **write-only ingestion**: agents cannot query a notebook, search passages, trigger Deep Research, upload local files over MCP, or authenticate with Google Workspace accounts. Since **`v1.1.0`**, the plugin adopts an **Official-First Tri-Engine** design—using Google's official APIs wherever available (and optionally locking out unofficial fallback via `NOTEBOOK_STRICT_OFFICIAL_ONLY=1`) while delivering the complete IDE & agent experience.
 
+### Why Official-First, Workspace-Bound & 24 Consolidated Tools?
+
+| Capability / Dimension | Official Google API & Remote MCP (`notebook.googleapis.com`) | Typical Unofficial RPC-Only MCP Wrappers | **Gemini Notebook by Chryzalide (`v1.6.0`)** |
+| :--- | :--- | :--- | :--- |
+| **API Compliance & Strict Mode** | 100% official `v1` preview (no local MCP file upload) | Unofficial `batchexecute` RPCs only | **Official-First Tri-Engine** (`v1` + `v1alpha` + optional `NOTEBOOK_STRICT_OFFICIAL_ONLY=1`) |
+| **Account Coverage** | Personal Google Accounts only | Personal consumer accounts (`notebooklm.google.com`) | **Both Personal & Workspace/Enterprise** (`GCP_PROJECT_ID` + `GCP_PROJECT_NUMBER`) |
+| **Q&A, Deep Research & Studio** | Not available yet | Supported (no official fallback) | **Full Q&A (up to 5 notebooks), Deep Research, Studio Artifacts & Notes** |
+| **Workspace Context & Guardrails** | Stateless remote MCP | Stateless; often exposes raw paths & unguarded deletes | **`.agents/notebook.json` binding, aliases, source filter, path containment, `confirm=True` & OS Keyring** |
+| **MCP Context Footprint** | Write-only subset | Often 40–60+ single-purpose tools | **24 consolidated, action-based tools** + MCP Resources/Prompts |
+| **IDE & Visual UX** | Remote MCP URL only | Manual JSON config; CLI/MCP only | **`setup --target` (5 harnesses), `--ai`, `doctor --human` & Antigravity 2 Sidecar (Sources, Artifacts & Keyring badge)** |
+
 ---
 
 ## ✨ Key Features
@@ -67,7 +78,7 @@ Google's official `notebook.googleapis.com` Public Preview is a welcome step for
   - Store Engine 2 browser session cookies in your operating system's native secret store (`NOTEBOOKLM_STORAGE_BACKEND=keyring`, optional `keyring` extra: macOS Keychain, Linux SecretService/KWallet, Windows Credential Locker) instead of leaving plaintext JSON files on disk—with concurrency-safe ephemeral `0600` temp materialization (inside `0700` dirs) wiped in `finally` and one-command migration (`agy-gemini-notebook auth-storage migrate-to-keyring` / `migrate-to-file`).
   - Run `agy-gemini-notebook doctor --human` (or JSON output by default) to audit Python/`.venv`/packages, all three engines (ADC, `notebook.googleapis.com` enablement, `gcloud`), `0600`/`0700` session file permissions, `strict_official_only`, `.agents/notebook.json`, Antigravity 2 plugin symlink, and Sidecar liveness.
 - 🖥️ **Multi-Environment Ready (Antigravity 2 + VS Code + Cursor + Claude Code + Codex + CLI)**:
-  - **Antigravity 2 Plugin**: Native MCP Server + Skill + Grounding Rule + Auxiliary Pane Sidecar UI (**Gemini Notebook by Chryzalide**).
+  - **Antigravity 2 Plugin**: Native MCP Server + Skill + Grounding Rule + Auxiliary Pane Sidecar UI (**Gemini Notebook by Chryzalide**) featuring live engine status with an **Engine 2 storage badge** (`🔐 Keyring` vs `🔒 File 0600`), 1-click notebook switching, source-level grounding filters, and a **Studio Artifacts panel** with type filtering, format selection, and workspace-safe downloads.
   - **1-Command Multi-Harness Installer (`setup --target`)**: Non-destructively configure MCP servers and install bundled `SKILL.md` across `antigravity`, `vscode`, `cursor`, `claude`, `codex`, or `all` in either `--scope user` or `--scope workspace` (with `--dry-run` preview), whether running from a git checkout or a PyPI/`uv tool` wheel.
   - **Standalone CLI (`agy-gemini-notebook`) & `--ai` Reference**: Run `agy-gemini-notebook --ai` for a concise LLM/agent cheat sheet, or invoke, query, rename, sync files, launch Deep Research, audit with `doctor --human`, and manage Studio `artifacts` from any terminal or agent bash tool.
 
@@ -449,6 +460,18 @@ agy-gemini-notebook artifacts revise-slide <artifact_id> --slide-index 0 --promp
 ## 📦 Versioning & Changelog
 
 This project follows strict, transparent versioning. **Every version update and change made to the repository must be documented, explained, and recorded in this section of `README.md`** (and kept synchronized across `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`).
+
+### `v1.6.0` (2026-12-06) — Sidecar UI Studio Artifacts Panel, Keyring Status Badge & Positioning Polish
+
+- **Sidecar Studio Artifacts Panel & Workspace-Safe Downloads (`sidecars/notebook_context_panel/server.py`, `sidecars/notebook_context_panel/ui.html`, `tests/test_sidecar_server.py`)**:
+  - **Why**: Developers using the Antigravity 2 Sidecar UI could switch notebooks, toggle grounding sources, and upload workspace docs, but still had to drop into chat or CLI to inspect generated Studio artifacts (Audio Overviews, Slide Decks, Reports, Data Tables, Quizzes, Flashcards, Infographics, Videos, Mind Maps) and download them into the project repository.
+  - **How**: Added authenticated `GET /api/artifacts` and `POST /api/artifacts/download` endpoints in `server.py` (enforcing `X-Sidecar-Token`, loopback `Origin` validation, workspace pinning, allowed `artifact_type` / `output_format` checks, safe slug filenames via `_build_artifact_filename()`, and strict `validate_workspace_output_path()` containment before invoking `notebook_artifacts`), and added the accessible **Studio Artifacts** card in `ui.html` with type filtering, workspace folder target (`docs/artifacts`), per-artifact format selector, and double-click-safe download buttons.
+- **Sidecar Engine 2 Storage Backend Badge (`sidecars/notebook_context_panel/server.py`, `sidecars/notebook_context_panel/ui.html`)**:
+  - **Why**: After adding optional OS keyring storage (`v1.4.0`), users needed immediate visual confirmation in the Sidecar UI of whether Engine 2 credentials were stored in the OS Keyring, `0600` files, `NOTEBOOKLM_AUTH_JSON`, or had insecure file permissions—without triggering an OS keyring unlock prompt when `file` mode is active.
+  - **How**: Enriched `api_get_status()` with `storage_permissions_ok`, `storage_file_mode`, `env_auth_json_set`, `keyring_service`, and `keyring_username` via `check_storage_permissions()` (skipping keyring probes in `file` mode) and added the `#rpc-storage-badge` pill (`🔐 Keyring`, `🔒 File 0600`, `⚠️ File perms`, `⚡ Env JSON`) alongside `#rpc-engine-badge`, backed by new HTTP and security tests in `tests/test_sidecar_server.py`.
+- **Positioning Matrix & Documentation Polish (`README.md`, `next-steps.md`, `AGENTS.md`, `skills/gemini-notebook/SKILL.md`, `rules/AGENTS.md`)**:
+  - **Why**: Readers evaluating the plugin alongside Google's official `notebook.googleapis.com` preview and unofficial RPC-only MCP wrappers needed a clear, scannable comparison explaining the Official-First Tri-Engine architecture, `.agents/notebook.json` workspace binding, and consolidated `24`-tool footprint.
+  - **How**: Added the **Why Official-First, Workspace-Bound & 24 Consolidated Tools?** comparison table in `README.md`, updated Sidecar and skill documentation across `AGENTS.md`, `SKILL.md`, `rules/AGENTS.md`, and `next-steps.md`, and synchronized `v1.6.0` metadata across `pyproject.toml`, `plugin.json`, `__init__.py`, `scripts/setup.sh`, and `ui.html`.
 
 ### `v1.5.2` (2026-12-05) — Pin `astral-sh/setup-uv@v9.0.0` in GitHub Actions Workflows
 

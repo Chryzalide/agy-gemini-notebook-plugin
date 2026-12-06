@@ -149,7 +149,7 @@ This section serves as a **self-contained handoff specification** so a new Antig
 
 ---
 
-### Lot 5 (`v1.6.0`) — Sidecar UI Artifacts Panel, Keyring Status Badge & Final Polish — ⏳ NEXT UP (Ready to Execute)
-- [ ] Add authenticated `GET /api/artifacts` and `POST /api/artifacts/download` endpoints (`X-Sidecar-Token`, loopback origin check, `validate_workspace_output_path`) plus UI controls in `sidecars/notebook_context_panel/`.
-- [ ] Surface Engine 2 storage backend badge (`Keyring` vs `File 0600`) in the Sidecar UI.
-- [ ] Add concise Official-First + Workspace-Bound + 24-Tool positioning comparison section in `README.md`.
+### Lot 5 (`v1.6.0`) — Sidecar UI Artifacts Panel, Keyring Status Badge & Final Polish — ✅ COMPLETED
+- [x] Added authenticated `GET /api/artifacts` and `POST /api/artifacts/download` endpoints (`X-Sidecar-Token`, loopback `Origin` check, `validate_workspace_output_path`, and safe slug filename generation) plus interactive type filtering, format selection, and workspace-confined download UI controls in `sidecars/notebook_context_panel/`.
+- [x] Surfaced live Engine 2 storage backend metadata (`storage_backend`, `storage_permissions_ok`, `storage_file_mode`, `env_auth_json_set`, `keyring_installed`) and status badge (`🔐 Keyring` vs `🔒 File 0600` vs `⚠️ File perms` / `⚡ Env JSON`) in the Sidecar UI without triggering keyring unlock prompts in `file` mode.
+- [x] Added concise Official-First + Workspace-Bound + 24-Tool positioning comparison matrix in `README.md`, expanded `tests/test_sidecar_server.py` (HTTP + security containment tests), and synchronized `v1.6.0` release metadata.

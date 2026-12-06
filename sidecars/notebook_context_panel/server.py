@@ -6,13 +6,14 @@ import asyncio
 import hmac
 import json
 import os
+import re
 import secrets
 import sys
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 SIDECAR_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SIDECAR_DIR.parent.parent
@@ -28,15 +29,22 @@ for _venv_site in sorted((REPO_ROOT / ".venv" / "lib").glob("python*/site-packag
     if str(_venv_site) not in sys.path:
         sys.path.insert(0, str(_venv_site))
 
-from agy_gemini_notebook.auth_store import is_keyring_installed
+from agy_gemini_notebook.auth_store import (
+    KEYRING_SERVICE_NAME,
+    check_storage_permissions,
+    is_keyring_installed,
+    keyring_username,
+)
 from agy_gemini_notebook.config import (
     WorkspaceNotebookBinding,
     describe_environment,
+    extract_and_validate_resource_id,
     load_workspace_binding,
     resolve_workspace_dir,
     save_workspace_binding,
     validate_gcp_project_id,
     validate_workspace_file_path,
+    validate_workspace_output_path,
 )
 from agy_gemini_notebook.engines.google_notebook_v1 import _derive_kind_from_mime
 from agy_gemini_notebook.engines.router import (
@@ -46,9 +54,11 @@ from agy_gemini_notebook.engines.router import (
 )
 from agy_gemini_notebook.engines.rpc_bridge import (
     COMPLIANCE_NOTICE,
+    _normalize_artifact_kind,
 )
 from agy_gemini_notebook.mcp_server import (
     _extract_notebook_id,
+    notebook_artifacts,
     notebook_attach,
     notebook_create,
     notebook_get,
@@ -64,6 +74,46 @@ DEFAULT_DOC_CANDIDATES: tuple[str, ...] = (
     "CONTRIBUTING.md",
     "ARCHITECTURE.md",
 )
+
+DOWNLOADABLE_ARTIFACT_KINDS: frozenset[str] = frozenset(
+    {
+        "audio",
+        "video",
+        "report",
+        "slide_deck",
+        "data_table",
+        "infographic",
+        "mind_map",
+        "quiz",
+        "flashcards",
+    }
+)
+
+ARTIFACT_DEFAULT_EXTENSIONS: dict[str, str] = {
+    "audio": ".mp3",
+    "video": ".mp4",
+    "report": ".md",
+    "slide_deck": ".pdf",
+    "data_table": ".csv",
+    "infographic": ".png",
+    "mind_map": ".json",
+    "quiz": ".json",
+    "flashcards": ".json",
+}
+
+ARTIFACT_DOWNLOAD_FORMATS: dict[str, tuple[str, ...]] = {
+    "slide_deck": ("pdf", "pptx"),
+    "quiz": ("json", "markdown", "html"),
+    "flashcards": ("json", "markdown", "html"),
+}
+
+FORMAT_EXTENSIONS: dict[str, str] = {
+    "pdf": ".pdf",
+    "pptx": ".pptx",
+    "json": ".json",
+    "markdown": ".md",
+    "html": ".html",
+}
 
 
 def discover_workspace_docs(workspace_dir: str | Path | None = None) -> list[str]:
@@ -154,6 +204,56 @@ def normalize_source_item(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _build_artifact_filename(
+    title: str,
+    kind: str,
+    artifact_id: str,
+    output_format: str | None = None,
+) -> str:
+    """Build a safe, workspace-friendly filename (no dots or path separators) for an artifact."""
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "-", (title or "").strip().lower()).strip("-_")[:60]
+    if not slug:
+        slug = (
+            re.sub(r"[^A-Za-z0-9_-]+", "-", (artifact_id or kind or "artifact").lower()).strip(
+                "-_"
+            )[:40]
+            or "artifact"
+        )
+    ext = (
+        FORMAT_EXTENSIONS.get(output_format.strip().lower())
+        if output_format and output_format.strip()
+        else None
+    ) or ARTIFACT_DEFAULT_EXTENSIONS.get(kind, ".bin")
+    return f"{slug}{ext}"
+
+
+def normalize_artifact_item(raw: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a Studio artifact record from `notebook_artifacts` for the Sidecar UI."""
+    artifact_id = str(raw.get("artifactId") or raw.get("id") or "").strip()
+    title = str(
+        raw.get("title") or raw.get("displayName") or artifact_id or "Untitled Artifact"
+    ).strip()
+    kind = _normalize_artifact_kind(str(raw.get("kind") or raw.get("artifactType") or "unknown"))
+    status = str(raw.get("status") or "completed").strip().lower()
+    available_formats = list(ARTIFACT_DOWNLOAD_FORMATS.get(kind, ()))
+    default_filename = _build_artifact_filename(title, kind, artifact_id)
+    suggested_path = f"docs/artifacts/{default_filename}"
+    downloadable = bool(
+        kind in DOWNLOADABLE_ARTIFACT_KINDS and status in ("completed", "complete", "ready")
+    )
+    return {
+        **raw,
+        "artifactId": artifact_id,
+        "title": title,
+        "kind": kind,
+        "status": status,
+        "downloadable": downloadable,
+        "availableFormats": available_formats,
+        "defaultFilename": default_filename,
+        "suggestedPath": suggested_path,
+    }
+
+
 async def api_get_status(
     workspace_dir: str | None = None,
     engine: str = "auto",
@@ -172,12 +272,21 @@ async def api_get_status(
         storage_backend = bundle.rpc.effective_storage_backend
     except ValueError:
         storage_backend = "invalid"
+    resolved_storage = bundle.rpc.resolve_storage_path()
+    perm_audit = (
+        check_storage_permissions(resolved_storage) if resolved_storage is not None else None
+    )
     info["rpc_bridge"] = {
         "notebooklm_py_installed": bundle.rpc.is_available(),
         "has_saved_session": bundle.rpc.has_saved_session(),
         "profile": bundle.rpc.profile or "default",
         "storage_backend": storage_backend,
+        "storage_permissions_ok": bool(perm_audit["ok"]) if perm_audit is not None else None,
+        "storage_file_mode": perm_audit["file_mode"] if perm_audit is not None else None,
+        "env_auth_json_set": bool(os.environ.get("NOTEBOOKLM_AUTH_JSON")),
         "keyring_installed": is_keyring_installed(),
+        "keyring_service": KEYRING_SERVICE_NAME,
+        "keyring_username": keyring_username(bundle.rpc.profile),
         "compliance_status": "unofficial_rpc_grey_area",
     }
     info["compliance_notice"] = COMPLIANCE_NOTICE
@@ -515,12 +624,164 @@ async def api_login_notebook(payload: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+async def api_list_artifacts(
+    notebook_id: str | None = None,
+    artifact_type: str | None = None,
+    workspace_dir: str | None = None,
+) -> dict[str, Any]:
+    """Handle `GET /api/artifacts`."""
+    binding = load_workspace_binding(workspace_dir)
+    target_id = (
+        _extract_notebook_id(notebook_id)
+        if notebook_id and str(notebook_id).strip()
+        else (binding.notebook_id if binding else None)
+    )
+
+    normalized_type: str | None = None
+    if artifact_type is not None and str(artifact_type).strip():
+        normalized_type = _normalize_artifact_kind(str(artifact_type))
+        if normalized_type not in DOWNLOADABLE_ARTIFACT_KINDS:
+            raise ValueError(
+                f"Unsupported artifact_type '{artifact_type}'. Expected one of: "
+                f"{sorted(DOWNLOADABLE_ARTIFACT_KINDS)}."
+            )
+
+    if not target_id:
+        return {
+            "status": "unattached",
+            "notebook_id": None,
+            "count": 0,
+            "artifacts": [],
+        }
+
+    try:
+        res = await notebook_artifacts(
+            action="list",
+            artifact_type=normalized_type,
+            notebook_id=target_id,
+            workspace_dir=workspace_dir,
+        )
+        if res.get("status") == "auth_required":
+            return {
+                "status": "auth_required",
+                "notebook_id": target_id,
+                "count": 0,
+                "artifacts": [],
+                "error": res.get("error"),
+                "remediation": res.get("remediation"),
+            }
+        if res.get("status") == "official_api_limitation":
+            return {
+                "status": "official_api_limitation",
+                "notebook_id": target_id,
+                "count": 0,
+                "artifacts": [],
+                "capability": res.get("capability"),
+                "message": res.get("message"),
+                "remediation": res.get("remediation"),
+            }
+        raw_items = res.get("artifacts") or []
+        items = [normalize_artifact_item(item) for item in raw_items if isinstance(item, dict)]
+        return {
+            "status": "ok",
+            "engine": res.get("engine", "rpc_bridge"),
+            "notebook_id": target_id,
+            "count": len(items),
+            "artifacts": items,
+        }
+    except ValueError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "status": "error",
+            "notebook_id": target_id,
+            "count": 0,
+            "artifacts": [],
+            "error": str(exc),
+        }
+
+
+async def api_download_artifact(
+    payload: dict[str, Any],
+    workspace_dir: str | None = None,
+) -> dict[str, Any]:
+    """Handle `POST /api/artifacts/download` with strict workspace output containment."""
+    ws = _resolve_allowed_workspace(payload.get("workspace_dir"), workspace_dir)
+    root = resolve_workspace_dir(ws)
+
+    raw_type = payload.get("artifact_type")
+    if not raw_type or not str(raw_type).strip():
+        raise ValueError("`artifact_type` is required to download an artifact.")
+    kind = _normalize_artifact_kind(str(raw_type))
+    if kind not in DOWNLOADABLE_ARTIFACT_KINDS:
+        raise ValueError(
+            f"Unsupported artifact_type '{raw_type}'. Expected one of: "
+            f"{sorted(DOWNLOADABLE_ARTIFACT_KINDS)}."
+        )
+
+    raw_output_path = payload.get("output_path")
+    if not raw_output_path or not str(raw_output_path).strip():
+        raise ValueError("`output_path` is required to download an artifact.")
+    validated_output = validate_workspace_output_path(
+        str(raw_output_path),
+        workspace_dir=root,
+        create_parents=False,
+    )
+
+    raw_aid = payload.get("artifact_id")
+    clean_aid = (
+        extract_and_validate_resource_id(str(raw_aid), "artifact_id")
+        if raw_aid is not None and str(raw_aid).strip()
+        else None
+    )
+
+    raw_nb_id = payload.get("notebook_id")
+    clean_nb_id = (
+        _extract_notebook_id(str(raw_nb_id))
+        if raw_nb_id is not None and str(raw_nb_id).strip()
+        else None
+    )
+
+    raw_fmt = payload.get("output_format")
+    clean_fmt: str | None = None
+    if raw_fmt is not None and str(raw_fmt).strip():
+        clean_fmt = str(raw_fmt).strip().lower()
+        allowed_formats = ARTIFACT_DOWNLOAD_FORMATS.get(kind)
+        if allowed_formats is not None and clean_fmt not in allowed_formats:
+            raise ValueError(
+                f"Unsupported output_format '{raw_fmt}' for '{kind}'. "
+                f"Expected one of: {list(allowed_formats)}."
+            )
+
+    res = await notebook_artifacts(
+        action="download",
+        artifact_type=kind,
+        artifact_id=clean_aid,
+        output_path=str(validated_output),
+        output_format=clean_fmt,
+        notebook_id=clean_nb_id,
+        workspace_dir=str(root),
+    )
+    if res.get("status") in ("auth_required", "official_api_limitation"):
+        return res
+
+    output_path_str = str(res.get("outputPath") or validated_output)
+    try:
+        rel_output = str(Path(output_path_str).resolve(strict=False).relative_to(root))
+    except ValueError:
+        rel_output = str(validated_output.relative_to(root))
+
+    return {
+        "status": "downloaded",
+        **res,
+        "relativeOutputPath": rel_output,
+    }
+
+
 def _inject_sidecar_query_params(html: str, token: str | None, conversation_id: str | None) -> str:
     """Append `token` and `conversationId` query parameters to local `/...` links in HTML."""
     if not token:
         return html
-    import re
-    from urllib.parse import quote
 
     extra = f"token={quote(token)}"
     if conversation_id:
@@ -779,6 +1040,26 @@ class SidecarRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json(data)
                 return
 
+            if route == "/api/artifacts":
+                notebook_id = (params.get("id") or params.get("notebook_id") or [None])[0]
+                artifact_type = (params.get("artifact_type") or params.get("type") or [None])[0]
+                try:
+                    data = asyncio.run(
+                        api_list_artifacts(
+                            notebook_id=notebook_id,
+                            artifact_type=artifact_type,
+                            workspace_dir=ws,
+                        )
+                    )
+                except ValueError as exc:
+                    self._send_json(
+                        {"status": "error", "error": str(exc)},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+                self._send_json(data)
+                return
+
             self._send_json(
                 {"status": "error", "error": f"Unknown API endpoint: {route}"},
                 status=HTTPStatus.NOT_FOUND,
@@ -831,6 +1112,11 @@ class SidecarRequestHandler(SimpleHTTPRequestHandler):
 
             if route == "/api/login":
                 data = asyncio.run(api_login_notebook(payload))
+                self._send_json(data)
+                return
+
+            if route == "/api/artifacts/download":
+                data = asyncio.run(api_download_artifact(payload, workspace_dir=ws))
                 self._send_json(data)
                 return
 
