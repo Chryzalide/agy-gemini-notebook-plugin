@@ -208,22 +208,33 @@ def official_api_limitation_response(
     *,
     strict_official_only: bool = False,
 ) -> dict[str, Any]:
-    """Return a structured, non-crashing diagnostic when an official API does not expose `capability`."""
+    """Return a structured, non-crashing diagnostic when official-only routing cannot serve `capability`."""
+    if capability in CONSUMER_V1_CAPABILITIES:
+        # Google exposes this operation: what blocks it is strict mode without an official engine.
+        error = f"Strict official-only mode does not allow Engine 2 for `{capability.value}`."
+        remediation = (
+            "Connect an official engine (`notebook_login(official_api=True, project_id='...')`, or "
+            "`GCP_PROJECT_NUMBER` with `notebook_login(gcloud=True)`) and use `engine='auto'`, or "
+            "disable `strict_official_only`."
+        )
+    else:
+        error = (
+            f"Operation `{capability.value}` is not yet exposed by Google's official "
+            "Gemini Notebook API (`notebook.googleapis.com/v1` Public Preview)."
+        )
+        remediation = (
+            "Disable `strict_official_only` (or pass `engine='rpc_bridge'` after connecting "
+            "Engine 2 via `notebook_login`) to enable Q&A, Deep Research, Studio artifacts, "
+            "and full CRUD, or configure Engine 1b (`GCP_PROJECT_NUMBER`) for Enterprise features."
+        )
     return {
         "status": "official_api_limitation",
         "capability": capability.value,
         "engine": "google_notebook_v1",
         "strict_official_only": strict_official_only,
         "compliance_status": "official_google_api_preview",
-        "error": (
-            f"Operation `{capability.value}` is not yet exposed by Google's official "
-            "Gemini Notebook API (`notebook.googleapis.com/v1` Public Preview)."
-        ),
+        "error": error,
         "roadmap_url": "https://developers.google.com/notebook/docs",
-        "remediation": (
-            "Disable `strict_official_only` (or pass `engine='rpc_bridge'` after connecting "
-            "Engine 2 via `notebook_login`) to enable Q&A, Deep Research, Studio artifacts, "
-            "and full CRUD, or configure Engine 1b (`GCP_PROJECT_NUMBER`) for Enterprise features."
-        ),
+        "remediation": remediation,
         "compliance_notice": COMPLIANCE_NOTICE,
     }

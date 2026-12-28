@@ -8,6 +8,8 @@ import re
 import subprocess
 import threading
 import time
+from fnmatch import fnmatchcase
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -26,23 +28,78 @@ _CONSUMER_RESOURCE_NAME_RE = re.compile(
 _ADC_TOKEN_TTL_SECONDS = 3000.0  # 50 minutes (proactively refresh before 1-hour GCP expiry)
 _ADC_TOKEN_LOCK = threading.Lock()
 _ADC_TOKEN_CACHE: dict[str, Any] = {"token": None, "expires_at": 0.0}
-_BLOCKED_SYNC_NAMES: frozenset[str] = frozenset(
+# Credential stores, refused even when the workspace root itself points inside one of them.
+_CREDENTIAL_DIR_NAMES: frozenset[str] = frozenset(
     {
-        ".env",
-        ".git",
-        ".ssh",
         ".aws",
+        ".azure",
         ".gnupg",
+        ".kube",
         ".notebooklm",
         ".notebooklm-auth",
-        "storage_state.json",
-        "server_info.json",
-        "id_rsa",
-        "id_ed25519",
-        "credentials.db",
+        ".password-store",
+        ".ssh",
     }
 )
-_BLOCKED_OUTPUT_NAMES: frozenset[str] = _BLOCKED_SYNC_NAMES | {".agents"}
+_CREDENTIAL_PATH_PAIRS: frozenset[tuple[str, str]] = frozenset(
+    {(".config", "gcloud"), (".config", "gh"), (".docker", "config.json")}
+)
+_BLOCKED_SYNC_NAMES: frozenset[str] = _CREDENTIAL_DIR_NAMES | {
+    ".env",
+    ".envrc",
+    ".git",
+    ".git-credentials",
+    ".htpasswd",
+    ".my.cnf",
+    ".netrc",
+    ".npmrc",
+    ".pgpass",
+    ".pypirc",
+    ".vault-token",
+    "_netrc",
+    "application_default_credentials.json",
+    "cookies.json",
+    "cookies.txt",
+    "credentials.db",
+    "credentials.json",
+    "secrets.json",
+    "secrets.toml",
+    "secrets.yaml",
+    "secrets.yml",
+    "server_info.json",
+    "storage_state.json",
+    "token.json",
+    "token.pickle",
+}
+_BLOCKED_SYNC_PATTERNS: tuple[str, ...] = (
+    "*.cookies.json",
+    "*.env",
+    "*.jks",
+    "*.kdbx",
+    "*.key",
+    "*.keystore",
+    "*.p12",
+    "*.pem",
+    "*.pfx",
+    "*.ppk",
+    "*.tfstate",
+    "*.tfstate.*",
+    "*.tfvars",
+    "*.tfvars.json",
+    "*_dsa",
+    "*_ecdsa",
+    "*_ecdsa_sk",
+    "*_ed25519",
+    "*_ed25519_sk",
+    "*_rsa",
+    ".env-*",
+    ".env.*",
+    ".env_*",
+    "client_secret*.json",
+    "service-account*.json",
+    "service_account*.json",
+)
+_KEY_SCAN_BYTES = 64 * 1024
 
 
 def extract_and_validate_resource_id(raw_id: str, field_name: str = "resource_id") -> str:
@@ -123,35 +180,98 @@ def validate_gcp_project_number(value: str | None) -> str | None:
     return cleaned
 
 
+def _is_sensitive_name(name: str) -> bool:
+    """Return True when a file or folder name usually holds credentials."""
+    lowered = name.lower()
+    return lowered in _BLOCKED_SYNC_NAMES or any(
+        fnmatchcase(lowered, pattern) for pattern in _BLOCKED_SYNC_PATTERNS
+    )
+
+
+def _is_in_credential_store(path: Path) -> bool:
+    """Return True when any segment of an absolute path belongs to a known credential store."""
+    parts = [part.lower() for part in path.parts]
+    return any(part in _CREDENTIAL_DIR_NAMES for part in parts) or any(
+        pair in _CREDENTIAL_PATH_PAIRS for pair in pairwise(parts)
+    )
+
+
+def _holds_private_key(path: Path) -> bool:
+    """Spot key files by content, since Google names service account keys `<project>-<hash>.json`.
+
+    Only JSON files and files that start with a PEM block count: documentation may quote a key header.
+    """
+    with path.open("rb") as handle:
+        head = handle.read(_KEY_SCAN_BYTES)
+    is_key_container = path.suffix.lower() == ".json" or head.startswith(b"-----BEGIN ")
+    return is_key_container and b"PRIVATE KEY-----" in head
+
+
+def _require_project_root(ws_root: Path) -> None:
+    """Refuse `/`, the home directory and its parents, where containment would protect nothing."""
+    try:
+        home: Path | None = Path.home().resolve()
+    except RuntimeError:  # No home directory at all, e.g. a container running with an arbitrary UID.
+        home = None
+    if ws_root == Path(ws_root.anchor) or (home is not None and home.is_relative_to(ws_root)):
+        raise ValueError(
+            f"Refusing to use {ws_root} as the workspace for local files: it is not a project folder. "
+            "Pass the absolute path of the project root as `workspace_dir` "
+            "(CLI: `-w <dir>` before the command)."
+        )
+
+
 def validate_workspace_file_path(
     file_path: str | Path,
     workspace_dir: str | Path | None = None,
 ) -> Path:
-    """Resolve `file_path` and enforce workspace containment and sensitive-file exclusions when `workspace_dir` is given."""
+    """Resolve `file_path`, refusing files outside the workspace and known credential files.
+
+    Without `workspace_dir`, the workspace found by `resolve_workspace_dir()` applies. A relative path
+    is then looked up from the current directory first, like in a shell, then from the workspace root.
+    """
+    ws_root = resolve_workspace_dir(workspace_dir)
+    _require_project_root(ws_root)
+
     raw_path = Path(file_path).expanduser()
-    ws_root = resolve_workspace_dir(workspace_dir) if workspace_dir is not None else None
+    candidates = [(ws_root / raw_path).resolve()]
+    if workspace_dir is None:
+        candidates.insert(0, (Path.cwd() / raw_path).resolve())
+    resolved = next(
+        (path for path in candidates if path.is_relative_to(ws_root) and path.is_file()),
+        candidates[-1],
+    )
 
-    if ws_root is not None and not raw_path.is_absolute():
-        resolved = (ws_root / raw_path).resolve()
-    else:
-        resolved = raw_path.resolve()
-
-    if ws_root is not None and not resolved.is_relative_to(ws_root):
+    if not resolved.is_relative_to(ws_root):
         raise ValueError(
-            f"File path {str(file_path)!r} resolves outside the active workspace directory ({ws_root})."
+            f"File path {str(file_path)!r} resolves outside the active workspace directory ({ws_root}). "
+            "If it belongs to the user's project, pass that project's root as `workspace_dir` "
+            "(CLI: `-w <dir>` before the command)."
         )
 
-    check_parts = (
-        resolved.relative_to(ws_root).parts if (ws_root is not None and resolved.is_relative_to(ws_root)) else resolved.parts
-    )
-    for part in check_parts:
-        lower_part = part.lower()
-        if lower_part in _BLOCKED_SYNC_NAMES or lower_part.startswith(".env.") or lower_part.endswith(".cookies.json"):
-            raise ValueError(f"Uploading sensitive credential or configuration file {part!r} is not permitted.")
+    sensitive = next((p for p in resolved.relative_to(ws_root).parts if _is_sensitive_name(p)), None)
+    if sensitive is None and _is_in_credential_store(resolved):
+        sensitive = resolved.name
+    if sensitive is not None:
+        raise ValueError(
+            f"Uploading sensitive credential or configuration file {sensitive!r} is not permitted."
+        )
 
     if not resolved.is_file():
         raise FileNotFoundError(f"File not found: {resolved}")
+    if _holds_private_key(resolved):
+        raise ValueError(
+            f"Uploading {resolved.name!r} is not permitted: it contains a private key."
+        )
     return resolved
+
+
+class OutputFileExistsError(FileExistsError):
+    """Raised when an output file already exists and replacing it was not confirmed."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(f"{path} already exists. Confirm its replacement or choose another output path.")
+        self.path = path
 
 
 def validate_workspace_output_path(
@@ -159,13 +279,20 @@ def validate_workspace_output_path(
     workspace_dir: str | Path | None = None,
     *,
     create_parents: bool = True,
+    overwrite: bool = False,
 ) -> Path:
-    """Resolve `output_path` and enforce strict workspace containment and overwrite exclusions."""
+    """Resolve `output_path` inside the workspace, refusing hidden, sensitive and existing files.
+
+    Hidden files and folders are always refused: they hold settings that tools run or trust on their
+    own (`.github/workflows`, `.vscode/tasks.json`, `.mcp.json`). Any other existing file raises
+    `OutputFileExistsError` unless `overwrite=True`.
+    """
     raw_str = str(output_path).strip()
     if not raw_str:
         raise ValueError("Output path must not be empty.")
 
     ws_root = resolve_workspace_dir(workspace_dir)
+    _require_project_root(ws_root)
     raw = Path(raw_str).expanduser()
     candidate = (ws_root / raw) if not raw.is_absolute() else raw
     resolved = candidate.resolve(strict=False)
@@ -180,19 +307,21 @@ def validate_workspace_output_path(
         )
 
     for part in resolved.relative_to(ws_root).parts:
-        lower_part = part.lower()
-        if (
-            lower_part in _BLOCKED_OUTPUT_NAMES
-            or lower_part.startswith(".env.")
-            or lower_part.endswith(".cookies.json")
-        ):
+        if part.startswith(".") or _is_sensitive_name(part):
             raise ValueError(
                 f"Writing to protected or sensitive path segment {part!r} is not permitted."
             )
+    if resolved.exists() and not overwrite:
+        raise OutputFileExistsError(resolved)
 
     if create_parents:
         resolved.parent.mkdir(parents=True, exist_ok=True)
     return resolved
+
+
+def _region_unless_default(region: str) -> str | None:
+    """Read `global` as unset: up to v1.6.0 every attach wrote it, which hid `GCP_LOCATION`."""
+    return None if region == "global" else region
 
 
 class WorkspaceNotebookBinding(BaseModel):
@@ -221,8 +350,14 @@ class WorkspaceNotebookBinding(BaseModel):
         description="Hard-block unofficial Engine 2 RPC fallback; allow only official Google APIs",
     )
     gcp_project_number: str | None = Field(default=None)
-    gcp_location: str = Field(default="global")
-    gcp_endpoint_location: str = Field(default="global")
+    gcp_location: str | None = Field(
+        default=None,
+        description="Google Cloud location of this workspace (unset = `GCP_LOCATION`, then 'global')",
+    )
+    gcp_endpoint_location: str | None = Field(
+        default=None,
+        description="Google Cloud endpoint multi-region (unset = `GCP_ENDPOINT_LOCATION`, then 'global')",
+    )
     gcp_engine_id: str | None = Field(
         default=None,
         description="Optional Discovery Engine app/engine ID for Enterprise Grounded Q&A",
@@ -259,13 +394,13 @@ class WorkspaceNotebookBinding(BaseModel):
 
     @field_validator("gcp_location")
     @classmethod
-    def _check_location(cls, v: str) -> str:
-        return validate_gcp_location(v)
+    def _check_location(cls, v: str | None) -> str | None:
+        return None if v is None else _region_unless_default(validate_gcp_location(v))
 
     @field_validator("gcp_endpoint_location")
     @classmethod
-    def _check_endpoint_location(cls, v: str) -> str:
-        return validate_gcp_endpoint_location(v)
+    def _check_endpoint_location(cls, v: str | None) -> str | None:
+        return None if v is None else _region_unless_default(validate_gcp_endpoint_location(v))
 
     @field_validator("gcp_engine_id")
     @classmethod
@@ -273,6 +408,16 @@ class WorkspaceNotebookBinding(BaseModel):
         if v is None or not v.strip():
             return None
         return extract_and_validate_resource_id(v, "gcp_engine_id")
+
+
+def updated_binding(
+    existing: WorkspaceNotebookBinding | None,
+    **changes: Any,
+) -> WorkspaceNotebookBinding:
+    """Apply `changes` on top of `existing`, so settings the caller does not know about are kept."""
+    return WorkspaceNotebookBinding.model_validate(
+        {**(existing.model_dump() if existing else {}), **changes}
+    )
 
 
 class PluginConfig(BaseModel):

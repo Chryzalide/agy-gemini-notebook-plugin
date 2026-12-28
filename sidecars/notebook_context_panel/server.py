@@ -11,6 +11,7 @@ import secrets
 import sys
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from itertools import count
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlparse
@@ -36,12 +37,13 @@ from agy_gemini_notebook.auth_store import (
     keyring_username,
 )
 from agy_gemini_notebook.config import (
-    WorkspaceNotebookBinding,
+    OutputFileExistsError,
     describe_environment,
     extract_and_validate_resource_id,
     load_workspace_binding,
     resolve_workspace_dir,
     save_workspace_binding,
+    updated_binding,
     validate_gcp_project_id,
     validate_workspace_file_path,
     validate_workspace_output_path,
@@ -254,6 +256,26 @@ def normalize_artifact_item(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _refusal(res: dict[str, Any], **empty: Any) -> dict[str, Any]:
+    """Forward a refusal with its own status and reason, so the panel cannot take it for a success."""
+    return {
+        "status": "error",
+        "error": res.get("message") or "The notebook engine returned no usable answer.",
+        **empty,
+        **res,
+    }
+
+
+def _free_output_path(requested: str, root: Path) -> Path:
+    """Return an output path that does not exist yet: a click in the panel never replaces a file."""
+    try:
+        return validate_workspace_output_path(requested, workspace_dir=root, create_parents=False)
+    except OutputFileExistsError as exc:
+        taken = exc.path
+    numbered = (taken.with_stem(f"{taken.stem}-{index}") for index in count(2))
+    return next(path for path in numbered if not path.exists())
+
+
 async def api_get_status(
     workspace_dir: str | None = None,
     engine: str = "auto",
@@ -308,16 +330,9 @@ async def api_list_notebooks(
             engine=engine,
             workspace_dir=workspace_dir,
         )
-        if res.get("status") == "auth_required":
-            return {
-                "status": "auth_required",
-                "engine": res.get("engine", engine),
-                "count": 0,
-                "notebooks": [],
-                "error": res.get("error"),
-                "remediation": res.get("remediation"),
-            }
-        notebooks = [normalize_notebook_summary(nb) for nb in res.get("notebooks", [])]
+        if "notebooks" not in res:
+            return _refusal(res, engine=engine, count=0, notebooks=[])
+        notebooks = [normalize_notebook_summary(nb) for nb in res["notebooks"]]
         return {
             "status": "ok",
             "engine": res.get("engine", engine),
@@ -363,17 +378,15 @@ async def api_get_notebook(
             engine=engine,
             workspace_dir=workspace_dir,
         )
-        if raw_nb.get("status") == "auth_required":
-            return {
-                "status": "auth_required",
-                "notebook_id": target_id,
-                "notebook": None,
-                "sources": [],
-                "active_source_ids": [],
-                "error": raw_nb.get("error"),
-                "remediation": raw_nb.get("remediation"),
-            }
         normalized_nb = normalize_notebook_summary(raw_nb)
+        if not normalized_nb["notebookId"]:
+            return _refusal(
+                raw_nb,
+                notebook_id=target_id,
+                notebook=None,
+                sources=[],
+                active_source_ids=[],
+            )
         raw_sources = raw_nb.get("sources") or []
         sources = [normalize_source_item(s) for s in raw_sources if isinstance(s, dict)]
         normalized_nb["sources"] = sources
@@ -488,12 +501,11 @@ async def api_toggle_sources(
 
     clean_nb_id = _extract_notebook_id(notebook_id)
     if binding is None or _extract_notebook_id(binding.notebook_id) != clean_nb_id:
-        binding = WorkspaceNotebookBinding(
+        binding = updated_binding(
+            binding,
             notebook_id=clean_nb_id,
             title=payload.get("title") or (binding.title if binding else None),
-            engine=binding.engine if binding else "auto",
-            aliases=dict(binding.aliases) if binding else {},
-            gcp_project_number=binding.gcp_project_number if binding else None,
+            active_source_ids=[],
         )
 
     if "active_source_ids" in payload and isinstance(payload["active_source_ids"], list):
@@ -552,13 +564,14 @@ async def api_sync_workspace_docs(
     ws = _resolve_allowed_workspace(payload.get("workspace_dir"), workspace_dir)
     root = resolve_workspace_dir(ws)
     raw_files = payload.get("file_paths")
-    if isinstance(raw_files, list) and raw_files:
-        rel_or_abs = [str(f).strip() for f in raw_files if str(f).strip()]
-    else:
+    if raw_files is None:
         rel_or_abs = discover_workspace_docs(root)
+    else:
+        # An explicit empty selection means "nothing", not "every document found".
+        rel_or_abs = [str(f).strip() for f in raw_files if str(f).strip()]
 
     if not rel_or_abs:
-        raise ValueError("No workspace documentation files found to synchronize.")
+        raise ValueError("No workspace documentation files selected to synchronize.")
 
     resolved_paths: list[str] = []
     for fpath in rel_or_abs:
@@ -572,6 +585,8 @@ async def api_sync_workspace_docs(
         engine=str(payload.get("engine") or "auto"),
         workspace_dir=str(root),
     )
+    if "uploaded" not in res:
+        return _refusal(res)
     return {
         "status": "synced",
         **res,
@@ -596,11 +611,12 @@ async def api_create_notebook(
         engine=str(payload.get("engine") or "auto"),
         workspace_dir=ws,
     )
-    if created.get("status") == "auth_required":
-        return created
+    notebook = normalize_notebook_summary(created)
+    if not notebook["notebookId"]:
+        return _refusal(created)
     return {
         "status": "created",
-        "notebook": normalize_notebook_summary(created),
+        "notebook": notebook,
     }
 
 
@@ -661,26 +677,9 @@ async def api_list_artifacts(
             notebook_id=target_id,
             workspace_dir=workspace_dir,
         )
-        if res.get("status") == "auth_required":
-            return {
-                "status": "auth_required",
-                "notebook_id": target_id,
-                "count": 0,
-                "artifacts": [],
-                "error": res.get("error"),
-                "remediation": res.get("remediation"),
-            }
-        if res.get("status") == "official_api_limitation":
-            return {
-                "status": "official_api_limitation",
-                "notebook_id": target_id,
-                "count": 0,
-                "artifacts": [],
-                "capability": res.get("capability"),
-                "message": res.get("message"),
-                "remediation": res.get("remediation"),
-            }
-        raw_items = res.get("artifacts") or []
+        if "artifacts" not in res:
+            return _refusal(res, notebook_id=target_id, count=0, artifacts=[])
+        raw_items = res["artifacts"] or []
         items = [normalize_artifact_item(item) for item in raw_items if isinstance(item, dict)]
         return {
             "status": "ok",
@@ -705,7 +704,7 @@ async def api_download_artifact(
     payload: dict[str, Any],
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Handle `POST /api/artifacts/download` with strict workspace output containment."""
+    """Handle `POST /api/artifacts/download` inside the workspace, without replacing any file."""
     ws = _resolve_allowed_workspace(payload.get("workspace_dir"), workspace_dir)
     root = resolve_workspace_dir(ws)
 
@@ -722,11 +721,7 @@ async def api_download_artifact(
     raw_output_path = payload.get("output_path")
     if not raw_output_path or not str(raw_output_path).strip():
         raise ValueError("`output_path` is required to download an artifact.")
-    validated_output = validate_workspace_output_path(
-        str(raw_output_path),
-        workspace_dir=root,
-        create_parents=False,
-    )
+    validated_output = _free_output_path(str(raw_output_path), root)
 
     raw_aid = payload.get("artifact_id")
     clean_aid = (
@@ -762,8 +757,8 @@ async def api_download_artifact(
         notebook_id=clean_nb_id,
         workspace_dir=str(root),
     )
-    if res.get("status") in ("auth_required", "official_api_limitation"):
-        return res
+    if res.get("status") != "downloaded":
+        return _refusal(res)
 
     output_path_str = str(res.get("outputPath") or validated_output)
     try:
@@ -772,7 +767,6 @@ async def api_download_artifact(
         rel_output = str(validated_output.relative_to(root))
 
     return {
-        "status": "downloaded",
         **res,
         "relativeOutputPath": rel_output,
     }

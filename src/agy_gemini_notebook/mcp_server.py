@@ -20,6 +20,7 @@ import argparse
 import asyncio
 import inspect
 import json
+import re
 from typing import Any
 
 try:
@@ -33,11 +34,12 @@ from agy_gemini_notebook.auth_store import (
     keyring_username,
 )
 from agy_gemini_notebook.config import (
-    WorkspaceNotebookBinding,
+    OutputFileExistsError,
     describe_environment,
     extract_and_validate_resource_id,
     load_workspace_binding,
     save_workspace_binding,
+    updated_binding,
     validate_gcp_project_id,
     validate_workspace_file_path,
 )
@@ -75,6 +77,13 @@ mcp = FastMCP(
 SIDECAR_URI = "sidecar://gemini-notebook/notebook_context_panel/ui.html"
 MAX_CROSS_QUERY_NOTEBOOKS = 5
 CROSS_QUERY_CONCURRENCY = 3
+ENTERPRISE_ANSWER_SCOPE = "discovery_engine_app"
+ENTERPRISE_ANSWER_WARNING = (
+    "This answer covers every source of the Discovery Engine app (`GCP_ENGINE_ID`), not only the "
+    "requested notebook: Google's Enterprise answer endpoint takes no notebook ID. Tell the user, "
+    "and do not cite the notebook as its source."
+)
+_EMAIL_RE = re.compile(r"[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+")
 
 
 def _auth_error_response(exc: Exception, engine: str = "rpc_bridge") -> dict[str, Any]:
@@ -129,6 +138,34 @@ def _limitation_if_blocked(
         res["sidecar_link"] = SIDECAR_URI
         return res
     return None
+
+
+def _confirmation_required(
+    action: str,
+    targets: list[str],
+    message: str,
+    engine: str,
+) -> dict[str, Any]:
+    """Return the payload that asks for `confirm=True` before an irreversible or public action."""
+    return {
+        "status": "confirmation_required",
+        "action": action,
+        "targets": targets,
+        "message": message,
+        "engine": engine,
+        "compliance_status": COMPLIANCE_BY_ENGINE.get(engine, "unofficial_rpc_grey_area"),
+    }
+
+
+def _overwrite_confirmation(exc: OutputFileExistsError, engine: str) -> dict[str, Any]:
+    """Ask before replacing a file of the user's project."""
+    return _confirmation_required(
+        "overwrite_file",
+        [str(exc.path)],
+        "This file already exists and nothing was written. Choose another `output_path`, or re-run "
+        "with `confirm=True` if the user agrees to replace it.",
+        engine,
+    )
 
 
 def _extract_notebook_id(raw_id: str) -> str:
@@ -314,7 +351,8 @@ async def notebook_attach(
 
     Supports optional `alias` so multiple notebooks can be registered and invoked by short name
     (e.g. `alias="architecture"` or `alias="research"`), as well as `gcp_project_id` and
-    `strict_official_only` for Official-First routing.
+    `strict_official_only` for Official-First routing. Other settings already in the file, such as
+    the Google Cloud region, are kept.
     """
     existing = load_workspace_binding(workspace_dir)
     aliases = dict(existing.aliases) if existing and existing.aliases else {}
@@ -331,7 +369,8 @@ async def notebook_attach(
         else (existing.strict_official_only if existing else False)
     )
 
-    binding = WorkspaceNotebookBinding(
+    binding = updated_binding(
+        existing,
         notebook_id=clean_id,
         title=title or (existing.title if existing and existing.notebook_id == clean_id else None),
         engine=engine if engine != "auto" else (existing.engine if existing else "auto"),
@@ -522,14 +561,18 @@ async def notebook_create(
         if alias:
             aliases[alias.strip()] = notebook_id
         save_workspace_binding(
-            WorkspaceNotebookBinding(
+            updated_binding(
+                existing,
                 notebook_id=notebook_id,
                 title=title,
                 engine=selected_engine if engine != "auto" else (existing.engine if existing else "auto"),
+                active_source_ids=[],
                 aliases=aliases,
                 gcp_project_id=bundle.consumer_v1.project_id or (existing.gcp_project_id if existing else None),
                 strict_official_only=bundle.strict_official_only,
                 gcp_project_number=bundle.enterprise.project_number,
+                gcp_location=bundle.enterprise.location,
+                gcp_endpoint_location=bundle.enterprise.endpoint_location,
             ),
             workspace_dir=workspace_dir,
         )
@@ -630,11 +673,31 @@ async def notebook_share(
     role: str = "PROJECT_ROLE_READER",
     public: bool | None = None,
     notify_via_email: bool = True,
+    confirm: bool = False,
     notebook_id: str | None = None,
     engine: str = "auto",
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Share a Gemini Notebook with an email (GCP Enterprise IAM) or toggle public link sharing (RPC)."""
+    """Share a Gemini Notebook with one person, or open or close its public link.
+
+    - `email`: gives access to that person only. `role` is `PROJECT_ROLE_READER`,
+      `PROJECT_ROLE_WRITER`, or `PROJECT_ROLE_NOT_SHARED` to revoke. The public link does not change.
+    - `public=True`: anyone with the link can read the notebook (`confirm=True` required).
+      `public=False`: closes the link.
+    """
+    email = (email or "").strip() or None
+    if email is None and public is None:
+        raise ValueError(
+            "Nothing to share: pass `email` to give one person access, or `public=True` / "
+            "`public=False` to open or close the public link."
+        )
+    if email and public:
+        raise ValueError(
+            "Pass either `email` (one person) or `public=True` (anyone with the link), not both."
+        )
+    if email and not _EMAIL_RE.fullmatch(email):
+        raise ValueError(f"Invalid email address {email!r}: expected a single address.")
+
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
     cap = (
         OperationCapability.SHARE_NOTEBOOK_EMAIL
@@ -665,10 +728,23 @@ async def notebook_share(
             }
         if bundle.strict_official_only:
             return official_api_limitation_response(cap, strict_official_only=True)
-        res = await bundle.rpc.share_notebook(
-            notebook_id=target_id,
-            public=True if public is None else public,
-        )
+        if email:
+            res = await bundle.rpc.share_notebook_with_user(
+                notebook_id=target_id,
+                email=email,
+                role=role,
+                notify=notify_via_email,
+            )
+        elif public and not confirm:
+            return _confirmation_required(
+                "make_notebook_public",
+                [target_id],
+                "Anyone with the link will be able to read this notebook and its sources. "
+                "Ask the user, then re-run with `confirm=True`.",
+                selected_engine,
+            )
+        else:
+            res = await bundle.rpc.share_notebook(notebook_id=target_id, public=bool(public))
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
         return res
     except NotebookAuthRequiredError as exc:
@@ -688,7 +764,11 @@ async def notebook_sync_files(
     engine: str = "auto",
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Upload local workspace files (.md, .pdf, .txt, .docx, .pptx, .xlsx, audio, images) to a Gemini Notebook."""
+    """Upload project files (.md, .pdf, .txt, .docx, .pptx, .xlsx, audio, images) to a Gemini Notebook.
+
+    Files outside the project and known credential files are refused, and then nothing is
+    uploaded. Pass the project's absolute path as `workspace_dir` if this server runs elsewhere.
+    """
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
     selected_engine, bundle = resolve_engine_for_capability(
         OperationCapability.UPLOAD_FILE_SOURCE,
@@ -698,10 +778,13 @@ async def notebook_sync_files(
     if blocked := _limitation_if_blocked(selected_engine, OperationCapability.UPLOAD_FILE_SOURCE, bundle):
         return blocked
 
+    # Check the whole batch first: a refused file must not leave the others already uploaded.
+    validated_paths = [
+        validate_workspace_file_path(fpath, workspace_dir=workspace_dir) for fpath in file_paths
+    ]
     results: list[dict[str, Any]] = []
     try:
-        for fpath in file_paths:
-            validated_path = validate_workspace_file_path(fpath, workspace_dir=workspace_dir)
+        for fpath, validated_path in zip(file_paths, validated_paths, strict=True):
             if selected_engine == "gcp_enterprise_rest":
                 res = await bundle.enterprise.upload_file_source(
                     notebook_id=target_id,
@@ -962,6 +1045,26 @@ async def notebook_get_source_text(
 # =============================================================================
 
 
+async def _query_enterprise_app(
+    bundle: EngineBundle,
+    target_id: str,
+    question: str,
+    source_ids: list[str] | None,
+    conversation_id: str | None,
+    save_as_note: bool,
+) -> dict[str, Any]:
+    """Query the Discovery Engine app and label the answer, which no notebook or source limits."""
+    res = await bundle.enterprise.query_enterprise(question=question, session_id=conversation_id)
+    res.setdefault("compliance_status", "official_google_cloud_api")
+    res["answer_scope"] = ENTERPRISE_ANSWER_SCOPE
+    res["requested_notebook_id"] = target_id
+    res["warning"] = ENTERPRISE_ANSWER_WARNING
+    requested = {"source_ids": source_ids, "save_as_note": save_as_note}
+    if ignored := [name for name, value in requested.items() if value]:
+        res["ignored_parameters"] = ignored
+    return res
+
+
 async def _execute_single_notebook_query(
     bundle: EngineBundle,
     selected_engine: str,
@@ -973,13 +1076,9 @@ async def _execute_single_notebook_query(
     note_title: str | None,
 ) -> dict[str, Any]:
     """Execute a grounded query against a single resolved notebook using `bundle`."""
+    enterprise_args = (bundle, target_id, question, source_ids, conversation_id, save_as_note)
     if selected_engine == "gcp_enterprise_rest" and bundle.enterprise.engine_id:
-        res = await bundle.enterprise.query_enterprise(
-            question=question,
-            session_id=conversation_id,
-        )
-        res.setdefault("compliance_status", "official_google_cloud_api")
-        return res
+        return await _query_enterprise_app(*enterprise_args)
 
     try:
         res = await bundle.rpc.query_notebook(
@@ -992,10 +1091,7 @@ async def _execute_single_notebook_query(
         )
     except NotebookAuthRequiredError as exc:
         if bundle.enterprise.project_number and bundle.enterprise.engine_id:
-            return await bundle.enterprise.query_enterprise(
-                question=question,
-                session_id=conversation_id,
-            )
+            return await _query_enterprise_app(*enterprise_args)
         return _auth_error_response(exc, "rpc_bridge")
 
     if (
@@ -1003,10 +1099,7 @@ async def _execute_single_notebook_query(
         and bundle.enterprise.project_number
         and bundle.enterprise.engine_id
     ):
-        return await bundle.enterprise.query_enterprise(
-            question=question,
-            session_id=conversation_id,
-        )
+        return await _query_enterprise_app(*enterprise_args)
     res.setdefault("compliance_status", "unofficial_rpc_grey_area")
     return res
 
@@ -1031,6 +1124,8 @@ async def notebook_query(
     - Cross-notebook mode (`notebook_ids=[...]`): accepts up to 5 notebook IDs or
       workspace aliases, queries them concurrently (`Semaphore(3)`) with per-notebook
       error isolation, and returns `{"mode": "cross_notebook", "results": [...]}`.
+    - Enterprise answers (`answer_scope: "discovery_engine_app"`) cover the whole
+      `GCP_ENGINE_ID` app, not one notebook: relay their `warning` to the user.
     """
     binding = load_workspace_binding(workspace_dir)
 
@@ -1115,7 +1210,7 @@ async def notebook_query(
         else:
             overall_status = "error"
 
-        return {
+        response: dict[str, Any] = {
             "status": overall_status,
             "mode": "cross_notebook",
             "engine": selected_engine,
@@ -1128,6 +1223,12 @@ async def notebook_query(
             "failed_count": failed_count,
             "results": results,
         }
+        if any(item.get("answer_scope") == ENTERPRISE_ANSWER_SCOPE for item in results):
+            response["warning"] = (
+                "These notebooks cannot be compared: results marked `answer_scope: "
+                f"{ENTERPRISE_ANSWER_SCOPE}` all come from the same Discovery Engine app."
+            )
+        return response
 
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
     if source_ids is None and binding and binding.notebook_id == target_id and binding.active_source_ids:
@@ -1391,7 +1492,11 @@ async def notebook_artifacts(
     notebook_id: str | None = None,
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Manage Studio artifacts: `list`, `download` into workspace, `export` to Docs/Sheets, `revise_slide`, or `delete` (`confirm=True` required)."""
+    """Manage Studio artifacts: `list`, `download` into workspace, `export` to Docs/Sheets, `revise_slide`, or `delete`.
+
+    `confirm=True` is required to `delete`, and to `download` over an existing file. Downloads stay
+    inside the project: pass its absolute path as `workspace_dir` if this server runs elsewhere.
+    """
     act = (action or "list").lower().strip().replace("-", "_")
     cap_map = {
         "list": OperationCapability.LIST_ARTIFACTS,
@@ -1434,6 +1539,7 @@ async def notebook_artifacts(
                 artifact_id=artifact_id,
                 output_format=output_format,
                 workspace_dir=workspace_dir,
+                overwrite=confirm,
             )
         elif act == "export":
             if not artifact_id or not artifact_id.strip():
@@ -1485,6 +1591,8 @@ async def notebook_artifacts(
             )
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
         return res
+    except OutputFileExistsError as exc:
+        return _overwrite_confirmation(exc, selected_engine)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, "rpc_bridge")
 
@@ -1495,10 +1603,15 @@ async def notebook_notes(
     title: str = "Agent Note",
     content: str = "",
     note_id: str | None = None,
+    confirm: bool = False,
     notebook_id: str | None = None,
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Manage persistent notes inside a Gemini Notebook (`action`: 'list', 'get', 'create', 'update', 'delete')."""
+    """Manage persistent notes inside a Gemini Notebook.
+
+    `action`: 'list', 'get', 'create', 'update', or 'delete' (`confirm=True` required).
+    """
+    act = action.lower().strip()
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
     selected_engine, bundle = resolve_engine_for_capability(
         OperationCapability.MANAGE_NOTES,
@@ -1507,11 +1620,20 @@ async def notebook_notes(
     )
     if blocked := _limitation_if_blocked(selected_engine, OperationCapability.MANAGE_NOTES, bundle):
         return blocked
+    if act == "delete" and not confirm:
+        if not note_id:
+            raise ValueError("`note_id` is required when `action == 'delete'`.")
+        return _confirmation_required(
+            "delete_note",
+            [note_id],
+            "Deleting a note is permanent. Re-run with `confirm=True` to proceed.",
+            selected_engine,
+        )
 
     try:
         res = await bundle.rpc.manage_notes(
             notebook_id=target_id,
-            action=action,
+            action=act,
             title=title,
             content=content,
             note_id=note_id,
@@ -1536,7 +1658,11 @@ async def notebook_chat(
     notebook_id: str | None = None,
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Manage notebook chat persona/settings, history, Markdown export, and conversation deletion (`confirm=True` required)."""
+    """Manage notebook chat persona/settings, history, Markdown export, and conversation deletion.
+
+    `confirm=True` is required to delete a conversation, and to `export` over an existing file.
+    Exports stay inside the project: pass its absolute path as `workspace_dir` if this server runs elsewhere.
+    """
     raw_action = (action or "settings").lower().strip().replace("-", "_")
     action_aliases = {
         "settings": "settings",
@@ -1589,6 +1715,7 @@ async def notebook_chat(
                 output_path=output_path,
                 title=title,
                 workspace_dir=workspace_dir,
+                overwrite=confirm,
             )
         else:
             if not conversation_id or not conversation_id.strip():
@@ -1618,6 +1745,8 @@ async def notebook_chat(
             )
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
         return res
+    except OutputFileExistsError as exc:
+        return _overwrite_confirmation(exc, selected_engine)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, "rpc_bridge")
 

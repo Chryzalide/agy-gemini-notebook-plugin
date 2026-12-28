@@ -82,14 +82,14 @@ This document tracks the remaining engineering, testing, and integration tasks r
 
 ---
 
-## 5. Multi-Session Handoff & Incremental Roadmap (`v1.2.0` – `v1.6.0`)
+## 5. Multi-Session Handoff & Incremental Roadmap (`v1.2.0` – `v1.6.1`)
 
 This section serves as a **self-contained handoff specification** so a new Antigravity 2 session can implement each remaining lot directly without re-investigating prior architectural decisions.
 
 ### Maintainer-Approved Principles & Constraints
 - **Incremental Releases**: Ship **one distinct, versioned lot per release** (`v1.3.0`, `v1.4.0`, `v1.5.0`, `v1.6.0`) to maintain steady, transparent Git history (`develop` -> `staging` -> `main` + annotated tag).
 - **Lightweight MCP Context Footprint**: Keep the MCP tool surface compact (**22 -> 24 tools total**) using consolidated action-based tools rather than 50+ single-purpose tools.
-- **Mandatory Destructive Guardrails (`confirm: bool = False`)**: Require explicit `confirm=True` on destructive operations (`notebook_delete`, `notebook_delete_sources`, `notebook_artifacts(action="delete")`, `notebook_chat(action="delete_conversation")`); when `confirm=False`, return `{"status": "confirmation_required", ...}` without mutating remote state.
+- **Mandatory Destructive Guardrails (`confirm: bool = False`)**: Require explicit `confirm=True` on destructive operations (`notebook_delete`, `notebook_delete_sources`, `notebook_artifacts(action="delete")`, `notebook_chat(action="delete_conversation")`, `notebook_notes(action="delete")`), before opening a public link (`notebook_share(public=True)`), and before replacing an existing file; when `confirm=False`, return `{"status": "confirmation_required", ...}` without mutating remote state.
 - **Official-First & Workspace Containment**: Preserve `NOTEBOOK_STRICT_OFFICIAL_ONLY=1`, strict workspace containment (`validate_workspace_file_path` / `validate_workspace_output_path`), 100% English repository files, zero local filesystem path leaks, and synchronized version numbers across `pyproject.toml`, `plugin.json`, `src/agy_gemini_notebook/__init__.py`, `scripts/setup.sh`, `sidecars/notebook_context_panel/ui.html`, `AGENTS.md`, and `README.md`.
 
 ---
@@ -153,3 +153,15 @@ This section serves as a **self-contained handoff specification** so a new Antig
 - [x] Added authenticated `GET /api/artifacts` and `POST /api/artifacts/download` endpoints (`X-Sidecar-Token`, loopback `Origin` check, `validate_workspace_output_path`, and safe slug filename generation) plus interactive type filtering, format selection, and workspace-confined download UI controls in `sidecars/notebook_context_panel/`.
 - [x] Surfaced live Engine 2 storage backend metadata (`storage_backend`, `storage_permissions_ok`, `storage_file_mode`, `env_auth_json_set`, `keyring_installed`) and status badge (`🔐 Keyring` vs `🔒 File 0600` vs `⚠️ File perms` / `⚡ Env JSON`) in the Sidecar UI without triggering keyring unlock prompts in `file` mode.
 - [x] Added concise Official-First + Workspace-Bound + 24-Tool positioning comparison matrix in `README.md`, expanded `tests/test_sidecar_server.py` (HTTP + security containment tests), and synchronized `v1.6.0` release metadata.
+
+---
+
+### Lot 6 (`v1.6.1`) — Safe Sharing, Project-Only Files & Visible Refusals — ✅ COMPLETED
+- [x] `notebook_share(email=...)` gives access to one person through `NotebookRpcBridge.share_notebook_with_user()`; `public=True` requires `confirm=True`.
+- [x] `validate_workspace_file_path()` always applies a project root (never `/` or the home directory) and blocks more credential files; `notebook_sync_files` checks the whole batch before the first upload.
+- [x] `validate_workspace_output_path()` refuses hidden paths and raises `OutputFileExistsError` on existing files, returned as `confirmation_required` by `notebook_artifacts` and `notebook_chat`.
+- [x] `confirm=True` guardrail on `notebook_notes(action="delete")` and matching `--confirm` CLI flags.
+- [x] `updated_binding()` keeps the Google Cloud region, engine ID, and strict mode on attach, create, and Sidecar source filtering.
+- [x] Enterprise answers labelled with `answer_scope: "discovery_engine_app"` and a `warning`.
+- [x] Sidecar server and `ui.html` show every refusal with its reason; downloads never replace a file.
+- [x] One regression test per defect in `tests/test_lot6_safety.py` (with `tests/panel_harness.js` for `ui.html`), including a check of every README command.

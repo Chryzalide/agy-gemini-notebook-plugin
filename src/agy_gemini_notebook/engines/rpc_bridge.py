@@ -86,6 +86,24 @@ class NotebookAuthRequiredError(RuntimeError):
     """Raised when no authenticated NotebookLM or GCP Enterprise session is available."""
 
 
+# Same role names as Engine 1b (Google Cloud `:share`), mapped to `notebooklm.SharePermission` members.
+_SHARE_PERMISSION_BY_ROLE: dict[str, str] = {
+    "PROJECT_ROLE_READER": "VIEWER",
+    "PROJECT_ROLE_WRITER": "EDITOR",
+}
+_ROLE_NOT_SHARED = "PROJECT_ROLE_NOT_SHARED"
+
+
+def _sharing_method(client: Any, name: str) -> Any:
+    """Return `client.sharing.<name>`, or raise: a sharing change must never be reported without being made."""
+    method = getattr(getattr(client, "sharing", None), name, None)
+    if method is None:
+        raise RuntimeError(
+            f"The installed `notebooklm-py` does not support `sharing.{name}`, so nothing was changed. "
+            "Upgrade it with `pip install -U notebooklm-py` (0.3.0 or later)."
+        )
+    return method
+
 
 def _serialize_source(src: Any) -> dict[str, Any]:
     """Normalize a `notebooklm.types.Source` object (or dict) into a JSON-serializable dict."""
@@ -826,24 +844,52 @@ class NotebookRpcBridge:
                 "engine": "rpc_bridge",
             }
 
-    async def share_notebook(
-        self,
-        notebook_id: str,
-        public: bool = True,
-    ) -> dict[str, Any]:
+    async def share_notebook(self, notebook_id: str, public: bool) -> dict[str, Any]:
         """Enable or disable public link sharing for a notebook via the RPC bridge."""
         async with self._open_client() as client:
-            if hasattr(client, "sharing") and hasattr(client.sharing, "set_public"):
-                await client.sharing.set_public(notebook_id, public=public)
+            status = await _sharing_method(client, "set_public")(notebook_id, public=public)
             share_url = ""
             if hasattr(client.notebooks, "get_share_url"):
                 share_url = client.notebooks.get_share_url(notebook_id)
             return {
                 "notebookId": notebook_id,
-                "public": public,
+                "public": getattr(status, "is_public", public),
                 "shareUrl": share_url,
                 "engine": "rpc_bridge",
             }
+
+    async def share_notebook_with_user(
+        self,
+        notebook_id: str,
+        email: str,
+        role: str = "PROJECT_ROLE_READER",
+        notify: bool = True,
+    ) -> dict[str, Any]:
+        """Give one person access by email, or revoke it, leaving the public link as it is."""
+        if role != _ROLE_NOT_SHARED and role not in _SHARE_PERMISSION_BY_ROLE:
+            raise ValueError(
+                f"Unsupported role {role!r} for sharing via `notebooklm-py`. Expected one of: "
+                f"{[*_SHARE_PERMISSION_BY_ROLE, _ROLE_NOT_SHARED]}."
+            )
+        async with self._open_client() as client:
+            if role == _ROLE_NOT_SHARED:
+                status = await _sharing_method(client, "remove_user")(notebook_id, email)
+            else:
+                add_user = _sharing_method(client, "add_user")
+                from notebooklm import SharePermission
+
+                permission = SharePermission[_SHARE_PERMISSION_BY_ROLE[role]]
+                status = await add_user(notebook_id, email, permission=permission, notify=notify)
+            result: dict[str, Any] = {
+                "status": "revoked" if role == _ROLE_NOT_SHARED else "shared",
+                "notebookId": notebook_id,
+                "email": email,
+                "role": role,
+                "engine": "rpc_bridge",
+            }
+            if hasattr(status, "is_public"):
+                result["public"] = status.is_public
+            return result
 
     # -------------------------------------------------------------------------
     # Sources Ingestion, Upload, Search & Fulltext
@@ -1575,8 +1621,12 @@ class NotebookRpcBridge:
         artifact_id: str | None = None,
         output_format: str | None = None,
         workspace_dir: str | Path | None = None,
+        overwrite: bool = False,
     ) -> dict[str, Any]:
-        """Download a Studio artifact safely inside the active workspace directory."""
+        """Download a Studio artifact inside the active workspace directory.
+
+        Raises `OutputFileExistsError` instead of replacing a file, unless `overwrite=True`.
+        """
         kind = _normalize_artifact_kind(artifact_type)
         supported_download_kinds = {
             "audio",
@@ -1604,6 +1654,7 @@ class NotebookRpcBridge:
             output_path,
             workspace_dir=workspace_dir,
             create_parents=True,
+            overwrite=overwrite,
         )
 
         async with self._open_client() as client:
@@ -1998,14 +2049,19 @@ class NotebookRpcBridge:
         output_path: str | Path | None = None,
         title: str | None = None,
         workspace_dir: str | Path | None = None,
+        overwrite: bool = False,
     ) -> dict[str, Any]:
-        """Export chat Q&A history as Markdown, optionally writing inside the workspace."""
+        """Export chat Q&A history as Markdown, optionally writing inside the workspace.
+
+        Raises `OutputFileExistsError` instead of replacing a file, unless `overwrite=True`.
+        """
         dest: Path | None = None
         if output_path is not None and str(output_path).strip():
             dest = validate_workspace_output_path(
                 output_path,
                 workspace_dir=workspace_dir,
                 create_parents=False,
+                overwrite=overwrite,
             )
         valid_limit, clean_cid = self._validate_history_params(limit, conversation_id)
 

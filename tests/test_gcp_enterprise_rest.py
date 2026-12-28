@@ -348,6 +348,7 @@ async def test_upload_file_source_headers_and_mime_types(tmp_path: Path) -> None
             notebook_id="nb-upload-1",
             file_path=fpath,
             display_name=custom_name,
+            workspace_dir=tmp_path,
         )
         assert "sourceId" in res
 
@@ -365,7 +366,9 @@ async def test_upload_file_source_headers_and_mime_types(tmp_path: Path) -> None
         assert content == payload_bytes
 
     with pytest.raises(FileNotFoundError):
-        await client.upload_file_source("nb-upload-1", tmp_path / "does-not-exist.pdf")
+        await client.upload_file_source(
+            "nb-upload-1", tmp_path / "does-not-exist.pdf", workspace_dir=tmp_path
+        )
 
 
 @pytest.mark.asyncio

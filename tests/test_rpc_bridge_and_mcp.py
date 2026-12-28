@@ -447,7 +447,7 @@ async def test_dual_engine_fallback_crud_and_sync(
     assert renamed["title"] == "Renamed Brain"
     assert load_workspace_binding(tmp_path).title == "Renamed Brain"
 
-    shared = await notebook_share(public=True, workspace_dir=str(tmp_path))
+    shared = await notebook_share(public=True, confirm=True, workspace_dir=str(tmp_path))
     assert "https://notebooklm.google.com/notebook/" in shared["shareUrl"]
 
     unconfirmed_nb = await notebook_delete(

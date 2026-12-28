@@ -618,7 +618,7 @@
   <header class="header">
     <div class="header-title">
       <h1>📓 Gemini Notebook by Chryzalide</h1>
-      <span id="active-engine-badge" class="badge">Tri-Engine v1.6.0</span>
+      <span id="active-engine-badge" class="badge">Tri-Engine v1.6.1</span>
     </div>
     <div class="header-actions">
       <button id="refresh-btn" class="icon-btn" type="button" title="Refresh status and notebooks">
@@ -895,6 +895,7 @@
       engine: "auto",
       attachedNotebook: null,
       notebooks: [],
+      notebooksNotice: "",
       sources: [],
       activeSourceIds: [],
       artifacts: [],
@@ -949,7 +950,16 @@
 
     window.__sidecarReady = true;
 
-    async function fetchJson(url, options = {}) {
+    function failureReason(data, fallback) {
+      if (data.status === "auth_required") {
+        return "sign-in required. Connect an engine above, then try again.";
+      }
+      return [data.error, data.remediation].filter(Boolean).join(" ") || fallback;
+    }
+
+    // Engines refuse with HTTP 200 and a status of their own (`official_api_error`,
+    // `official_api_limitation`…), so each call names the only status that means success.
+    async function fetchJson(url, options = {}, successStatus = null) {
       const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
       let targetUrl = url;
       try {
@@ -977,8 +987,12 @@
         headers,
       });
       const data = await resp.json();
-      if (!resp.ok || data.status === "error") {
-        throw new Error(data.error || `HTTP ${resp.status}`);
+      const refused = successStatus ? data.status !== successStatus : data.status === "error";
+      if (!resp.ok || refused) {
+        const fallback = `unexpected answer ${data.status} (HTTP ${resp.status})`;
+        const failure = new Error(failureReason(data, fallback));
+        failure.status = data.status;
+        throw failure;
       }
       return data;
     }
@@ -1149,7 +1163,7 @@
       placeholder.textContent =
         state.notebooks.length > 0
           ? "— Select a Gemini Notebook to attach —"
-          : "— No notebooks returned by active engine —";
+          : state.notebooksNotice || "— No notebooks returned by active engine —";
       els.notebookSelect.appendChild(placeholder);
 
       let foundAttached = false;
@@ -1290,10 +1304,16 @@
       }
       try {
         const data = await fetchJson(
-          `/api/notebook?id=${encodeURIComponent(notebookId)}&engine=${encodeURIComponent(state.engine)}`
+          `/api/notebook?id=${encodeURIComponent(notebookId)}&engine=${encodeURIComponent(state.engine)}`,
+          {},
+          "ok"
         );
         renderSourcesList(data);
       } catch (err) {
+        state.sources = [];
+        els.sourcesCountBadge.textContent = "Unavailable";
+        els.selectAllContainer.style.display = "none";
+        els.summaryDetails.style.display = "none";
         els.sourcesList.innerHTML = "";
         const errDiv = document.createElement("div");
         errDiv.className = "muted-note";
@@ -1345,20 +1365,19 @@
         return;
       }
 
-      if (payload.status === "official_api_limitation") {
-        const li = document.createElement("li");
-        li.className = "muted-note";
-        li.textContent =
-          "Studio Artifacts are disabled in Strict Official-Only mode (NOTEBOOK_STRICT_OFFICIAL_ONLY=1).";
-        els.artifactsList.appendChild(li);
-        return;
-      }
-
       if (payload.status === "auth_required") {
         const li = document.createElement("li");
         li.className = "muted-note";
         li.textContent =
           "Connect Engine 2 (RPC Bridge) above to list and download Studio artifacts.";
+        els.artifactsList.appendChild(li);
+        return;
+      }
+
+      if (payload.status !== "ok") {
+        const li = document.createElement("li");
+        li.className = "muted-note";
+        li.textContent = failureReason(payload, "Studio artifacts are unavailable.");
         els.artifactsList.appendChild(li);
         return;
       }
@@ -1481,15 +1500,7 @@
             output_path: outputPath,
             output_format: outputFormat || null,
           }),
-        });
-        if (res.status === "auth_required") {
-          showToast("Authentication required: connect Engine 2 above before downloading.", "err");
-          return;
-        }
-        if (res.status === "official_api_limitation") {
-          showToast("Artifact download is blocked in Strict Official-Only mode.", "err");
-          return;
-        }
+        }, "downloaded");
         showToast(`Saved artifact to ${res.relativeOutputPath || outputPath}`, "ok");
       } catch (err) {
         showToast(`Artifact download failed: ${err.message}`, "err");
@@ -1509,11 +1520,20 @@
 
         try {
           const listData = await fetchJson(
-            `/api/notebooks?engine=${encodeURIComponent(state.engine)}`
+            `/api/notebooks?engine=${encodeURIComponent(state.engine)}`,
+            {},
+            "ok"
           );
           state.notebooks = listData.notebooks || [];
-        } catch (_listErr) {
+          state.notebooksNotice = "";
+        } catch (listErr) {
           state.notebooks = [];
+          if (listErr.status === "auth_required") {
+            state.notebooksNotice = "— Connect an engine above to list your notebooks —";
+          } else {
+            state.notebooksNotice = "— Notebook list unavailable —";
+            showToast(`Could not list notebooks: ${listErr.message}`, "err");
+          }
         }
         renderNotebooksDropdown();
 
@@ -1540,7 +1560,7 @@
             active_source_ids: [],
             engine: state.engine,
           }),
-        });
+        }, "attached");
         renderWorkspaceBinding(res.binding);
         showToast(`Attached notebook "${res.binding.title || notebookId}"`, "ok");
         await Promise.all([
@@ -1562,7 +1582,7 @@
             enabled: enabled,
             all_source_ids: allIds,
           }),
-        });
+        }, "updated");
         renderWorkspaceBinding(res.binding);
         renderSourcesList({
           notebook: state.attachedNotebook,
@@ -1582,7 +1602,7 @@
           body: JSON.stringify({
             active_source_ids: [],
           }),
-        });
+        }, "updated");
         renderWorkspaceBinding(res.binding);
         renderSourcesList({
           notebook: state.attachedNotebook,
@@ -1604,16 +1624,12 @@
         "ok"
       );
       try {
-        const res = await fetchJson("/api/login", {
+        await fetchJson("/api/login", {
           method: "POST",
           body: JSON.stringify({ browser_cookies: cookieSource }),
-        });
-        if (res.status === "authenticated" || res.authenticated) {
-          showToast("Connected to Google NotebookLM session from browser!", "ok");
-          await refreshAll();
-        } else {
-          showToast(res.error || "Could not import session from browser.", "err");
-        }
+        }, "authenticated");
+        showToast("Connected to Google NotebookLM session from browser!", "ok");
+        await refreshAll();
       } catch (err) {
         showToast(`Session import failed: ${err.message}`, "err");
       } finally {
@@ -1628,7 +1644,10 @@
         const res = await fetchJson("/api/login", {
           method: "POST",
           body: JSON.stringify({ open_system_browser: true }),
-        });
+        }, "browser_opened");
+        if (!res.opened) {
+          throw new Error(`no browser could be started. Open ${res.url} yourself.`);
+        }
         showToast(
           res.message ||
             "Opened https://notebooklm.google.com/ in your OS browser. Sign in there, then click 'Connect Session from Browser'.",
@@ -1647,19 +1666,15 @@
       els.loginOfficialV1Btn.textContent = "⏳ Connecting ADC…";
       showToast("Complete official Google Cloud ADC sign-in in your system browser.", "ok");
       try {
-        const res = await fetchJson("/api/login", {
+        await fetchJson("/api/login", {
           method: "POST",
           body: JSON.stringify({
             official_api: true,
             project_id: projectId,
           }),
-        });
-        if (res.status === "authenticated" || res.authenticated) {
-          showToast("Authenticated with Official Gemini Notebook API v1 (ADC)!", "ok");
-          await refreshAll();
-        } else {
-          showToast(res.error || "Official API v1 ADC login did not complete.", "err");
-        }
+        }, "authenticated");
+        showToast("Authenticated with Official Gemini Notebook API v1 (ADC)!", "ok");
+        await refreshAll();
       } catch (err) {
         showToast(`Official API v1 login failed: ${err.message}`, "err");
       } finally {
@@ -1673,16 +1688,12 @@
       els.loginGcloudBtn.textContent = "⏳ Launching gcloud OAuth…";
       showToast("Complete official Google Cloud OAuth sign-in in your system browser.", "ok");
       try {
-        const res = await fetchJson("/api/login", {
+        await fetchJson("/api/login", {
           method: "POST",
           body: JSON.stringify({ gcloud: true }),
-        });
-        if (res.status === "authenticated" || res.authenticated) {
-          showToast("Authenticated with Google Cloud OAuth (Engine 1)!", "ok");
-          await refreshAll();
-        } else {
-          showToast(res.error || "gcloud auth login did not complete.", "err");
-        }
+        }, "authenticated");
+        showToast("Authenticated with Google Cloud OAuth (Engine 1)!", "ok");
+        await refreshAll();
       } catch (err) {
         showToast(`gcloud login failed: ${err.message}`, "err");
       } finally {
@@ -1706,11 +1717,7 @@
             attach_to_workspace: true,
             engine: state.engine,
           }),
-        });
-        if (res.status === "auth_required") {
-          showToast("Authentication required: click 'Sign In to Google NotebookLM' above first.", "err");
-          return;
-        }
+        }, "created");
         els.createInput.value = "";
         showToast(`Created & attached "${res.notebook.title}"`, "ok");
         await refreshAll();
@@ -1730,6 +1737,10 @@
         els.docsList.querySelectorAll('input[type="checkbox"]:checked')
       );
       const selectedPaths = checkedInputs.map((el) => el.value);
+      if (selectedPaths.length === 0) {
+        showToast("Select at least one workspace document to sync.", "err");
+        return;
+      }
 
       els.syncDocsBtn.disabled = true;
       els.syncDocsBtn.textContent = "⏳ Syncing Workspace Docs…";
@@ -1741,11 +1752,7 @@
             notebook_id: state.attachedNotebook.notebook_id,
             engine: state.engine,
           }),
-        });
-        if (res.status === "auth_required") {
-          showToast("Authentication required: click 'Sign In to Google NotebookLM' above first.", "err");
-          return;
-        }
+        }, "synced");
         const count = Array.isArray(res.uploaded) ? res.uploaded.length : 0;
         showToast(`Synced ${count} workspace file(s) to notebook`, "ok");
         await loadActiveNotebookSources(state.attachedNotebook.notebook_id);

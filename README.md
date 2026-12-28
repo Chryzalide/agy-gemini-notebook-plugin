@@ -1,6 +1,6 @@
 # 📓 Gemini Notebook by Chryzalide (`agy-gemini-notebook-plugin`)
 
-![Version](https://img.shields.io/badge/version-v1.6.0-blue)
+![Version](https://img.shields.io/badge/version-v1.6.1-blue)
 [![PyPI](https://img.shields.io/pypi/v/agy-gemini-notebook-plugin?color=3776AB&logo=pypi&logoColor=white)](https://pypi.org/project/agy-gemini-notebook-plugin/)
 [![CI](https://github.com/Chryzalide/agy-gemini-notebook-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/Chryzalide/agy-gemini-notebook-plugin/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)
@@ -40,7 +40,7 @@ Google's official `notebook.googleapis.com` Public Preview is a welcome step for
 
 ### Why Official-First, Workspace-Bound & 24 Consolidated Tools?
 
-| Capability / Dimension | Official Google API & Remote MCP (`notebook.googleapis.com`) | Typical Unofficial RPC-Only MCP Wrappers | **Gemini Notebook by Chryzalide (`v1.6.0`)** |
+| Capability / Dimension | Official Google API & Remote MCP (`notebook.googleapis.com`) | Typical Unofficial RPC-Only MCP Wrappers | **Gemini Notebook by Chryzalide (`v1.6.1`)** |
 | :--- | :--- | :--- | :--- |
 | **API Compliance & Strict Mode** | 100% official `v1` preview (no local MCP file upload) | Unofficial `batchexecute` RPCs only | **Official-First Tri-Engine** (`v1` + `v1alpha` + optional `NOTEBOOK_STRICT_OFFICIAL_ONLY=1`) |
 | **Account Coverage** | Personal Google Accounts only | Personal consumer accounts (`notebooklm.google.com`) | **Both Personal & Workspace/Enterprise** (`GCP_PROJECT_ID` + `GCP_PROJECT_NUMBER`) |
@@ -58,7 +58,7 @@ Google's official `notebook.googleapis.com` Public Preview is a welcome step for
   - Handles `list`, `get`, `create`, `rename` (`PATCH`), `add_source` (`web`, `youtube`, `text`), and **chunked streaming Resumable `UploadSource` up to 200 MiB** directly from MCP/CLI (filling the gap in Google's remote MCP).
 - 🏢 **Engine 1b — Official Google Cloud Enterprise API (`v1alpha` Discovery Engine)**:
   - 100% official OAuth 2.0 authentication via `gcloud auth login` for Google Workspace / Enterprise accounts (`GCP_PROJECT_NUMBER` + `roles/discoveryengine.notebooklmUser`).
-  - Full CRUD, `batchDelete`, IAM sharing, local `uploadFile`, Drive/YouTube/web ingestion, Audio Overviews, and Enterprise Grounded Q&A (`servingConfigs:answer`).
+  - Full CRUD, `batchDelete`, IAM sharing, local `uploadFile`, Drive/YouTube/web ingestion, Audio Overviews, and Enterprise Q&A (`servingConfigs:answer`). Google's answer endpoint takes no notebook ID, so these answers cover the whole Discovery Engine app (`GCP_ENGINE_ID`): each one says so (`answer_scope`, `warning`).
 - 💬 **Engine 2 — Complementary RPC Bridge (`notebooklm-py`)**:
   - Automatically restricted only to capabilities missing from the official APIs—grounded Q&A with inline citations, passage search, autonomous Fast & Deep Research, full Studio Artifact lifecycle (`notebook_artifacts`: list, workspace-confined downloads, Google Docs/Sheets export, 0-based slide revision, and `confirm=True` deletion guardrails) plus typed `options` on `notebook_generate_artifact` (Audio, Briefing Docs, Study Guides, Mind Maps, Quizzes, Flashcards, Slide Decks, Data Tables, Infographics, Video), Notes, and consumer delete/share/Drive.
   - Supports **Strict Official-Only Mode** (`NOTEBOOK_STRICT_OFFICIAL_ONLY=1`) to hard-block all unofficial RPC calls.
@@ -69,7 +69,10 @@ Google's official `notebook.googleapis.com` Public Preview is a welcome step for
 - 🗂️ **Chat Persona, Transcript Export & Google Drive Freshness (`notebook_chat` & `notebook_sync_drive`)**:
   - Read and configure chat persona/goal (`default`, `custom`, `learning_guide`) and response length (`default`, `shorter`, `longer`) with partial-update preservation, inspect conversation turns, export Markdown transcripts safely into your repository, and delete conversations safely.
   - Preview stale Google Drive sources (`apply=False`) and selectively or batch-refresh them (`apply=True` / `--apply`).
-  - **Mandatory `confirm=True` Destructive Guardrails**: `notebook_delete`, `notebook_delete_sources`, `notebook_artifacts(action="delete")`, and `notebook_chat(action="delete_conversation")` all require explicit `confirm=True` (or `--confirm` in CLI), returning a safe `confirmation_required` preview otherwise.
+  - **Mandatory `confirm=True` Guardrails**: `notebook_delete`, `notebook_delete_sources`, `notebook_artifacts(action="delete")`, `notebook_chat(action="delete_conversation")`, and `notebook_notes(action="delete")` all require explicit `confirm=True` (or `--confirm` in CLI), returning a safe `confirmation_required` preview otherwise. So do opening a public link (`notebook_share(public=True)`) and replacing an existing file (artifact downloads and chat exports).
+- 🛡️ **Local Files Stay Inside Your Project**:
+  - Uploads, downloads, and exports are confined to the project folder, whether or not the agent passes `workspace_dir`. The home directory and `/` are never accepted as a project, known credential files are refused (`.env*`, private keys, tokens, cookies, Terraform state), and hidden files or folders such as `.github/` and `.vscode/` are never written.
+  - **Known limits**: Credentials are recognized by file name and private key content, so a password pasted into an ordinary document goes unnoticed. `workspace_dir` is chosen by the agent, which could name another folder of your machine. Keep your harness's approval prompt on for `notebook_sync_files`.
 - 🔬 **Autonomous Fast & Deep Research (`notebook_research`)**:
   - Pilot NotebookLM's **Fast Research** (`mode="fast"`), **Deep Research** (`mode="deep"`), and **Source Discovery** (`mode="discover"`) across the **Web** or **Google Drive**, and automatically import verified sources into your notebook.
 - 📝 **Documentary Research $\rightarrow$ Local Markdown Synthesis**:
@@ -394,7 +397,7 @@ agy-gemini-notebook login --browser-cookies auto
 agy-gemini-notebook login --gcloud
 
 # Invoke a notebook by fuzzy title or alias and ask a grounded question
-agy-gemini-notebook invoke "System Architecture" -q "What are the latency SLAs?"
+agy-gemini-notebook invoke -t "System Architecture" -q "What are the latency SLAs?"
 
 # Cross-query up to 5 notebooks concurrently (IDs or workspace aliases)
 agy-gemini-notebook query "Compare auth and latency SLAs" --notebooks arch,sec
@@ -407,11 +410,11 @@ agy-gemini-notebook chat export -o docs/research/chat-transcript.md
 agy-gemini-notebook sync-drive
 agy-gemini-notebook sync-drive --apply
 
-# Destructive CLI commands require explicit --confirm
+# Deletions, and downloads or exports over an existing file, require explicit --confirm
 agy-gemini-notebook delete <notebook_id> --confirm
 
 # Create a notebook and run autonomous Deep Research with source auto-import
-agy-gemini-notebook create "WebGPU Compute Patterns" --attach --alias webgpu
+agy-gemini-notebook create "WebGPU Compute Patterns" --alias webgpu
 agy-gemini-notebook research "WebGPU subgroup operations performance" --mode deep
 
 # Sync local markdown/PDF specs into the active notebook
@@ -439,27 +442,58 @@ agy-gemini-notebook artifacts revise-slide <artifact_id> --slide-index 0 --promp
 | | `notebook_create` | Tri-Engine (`1a > 1b > 2`) | Create a new Gemini Notebook (and optionally bind it to the workspace) |
 | | `notebook_delete` | Engine 1b / Engine 2 | Delete one or more notebooks (`v1alpha` `batchDelete` or RPC bridge; requires `confirm=True`) |
 | | `notebook_rename` | Engine 1a (`v1 PATCH`) / Engine 2 | Rename an existing notebook via Official `v1` `PATCH` or RPC bridge |
-| | `notebook_share` | Engine 1b / Engine 2 | Share a notebook with users (Enterprise IAM) or toggle public link sharing (RPC) |
-| **Sources & Code Sync** | `notebook_sync_files` | Tri-Engine (`1a > 1b > 2`) | Upload local workspace files (up to 200 MiB via chunked Resumable `UploadSource` in `v1`!) |
+| | `notebook_share` | Engine 1b / Engine 2 | Give one person access by `email` (Enterprise IAM or RPC) or revoke it, or open/close the public link (RPC; opening requires `confirm=True`) |
+| **Sources & Code Sync** | `notebook_sync_files` | Tri-Engine (`1a > 1b > 2`) | Upload project files (up to 200 MiB via chunked Resumable `UploadSource` in `v1`!); files outside the project and known credential files are refused |
 | | `notebook_add_source` | Tri-Engine (`1a > 1b > 2`) | Ingest a web URL, raw text, YouTube video (`v1`/`v1alpha`/`rpc`), or Google Drive document (`1b`/`2`) |
 | | `notebook_sync_drive` | Engine 2 (RPC) | Preview stale Google Drive sources (`apply=False`) and refresh stale sources (`apply=True`) |
 | | `notebook_delete_sources` | Engine 1b / Engine 2 | Delete specific sources from a notebook (requires `confirm=True`) |
 | | `notebook_search_sources` | Engine 2 (RPC) | Keyword/semantic search across sources inside a notebook |
 | | `notebook_get_source_text` | Engine 2 (RPC) | Extract the full indexed plain text of a specific source |
-| **Grounded Q&A & Research** | `notebook_query` | Engine 1b (`engine_id`) / Engine 2 | Ask a grounded RAG question against 1 or up to 5 notebooks concurrently (`notebook_ids`) with inline citations |
-| | `notebook_chat` | Engine 2 (RPC) | Manage chat persona/settings (`settings`, `configure`), `history`, workspace-safe Markdown `export`, and `delete_conversation` (`confirm=True`) |
+| **Grounded Q&A & Research** | `notebook_query` | Engine 1b (`engine_id`) / Engine 2 | Ask a grounded RAG question against 1 or up to 5 notebooks concurrently (`notebook_ids`) with inline citations; Enterprise answers cover the whole `GCP_ENGINE_ID` app and say so |
+| | `notebook_chat` | Engine 2 (RPC) | Manage chat persona/settings (`settings`, `configure`), `history`, workspace-safe Markdown `export` (`confirm=True` to replace a file), and `delete_conversation` (`confirm=True`) |
 | | `notebook_research` | Engine 2 (RPC) | Launch **Fast Research** (`fast`), **Deep Research** (`deep`), or **Source Discovery** (`discover`) on Web or Drive |
 | | `notebook_research_status` | Engine 2 (RPC) | Poll or cancel an asynchronous research task and auto-import discovered sources |
 | **Studio Artifacts & Notes** | `notebook_create_audio` | Engine 1b / Engine 2 | Generate a podcast **Audio Overview** |
 | | `notebook_generate_artifact` | Engine 2 (RPC) | Generate a Briefing Doc, Study Guide, Mind Map, Quiz, Flashcards, Slide Deck, Data Table, Infographic, or Video (with optional style/format `options`) |
-| | `notebook_artifacts` | Engine 2 (RPC) | List Studio artifacts, `download` safely inside the workspace, `export` to Google Docs/Sheets, `revise_slide`, or `delete` (`confirm=True` guardrail) |
-| | `notebook_notes` | Engine 2 (RPC) | List, create, update, or delete persistent notes inside a notebook |
+| | `notebook_artifacts` | Engine 2 (RPC) | List Studio artifacts, `download` safely inside the workspace, `export` to Google Docs/Sheets, `revise_slide`, or `delete` (`confirm=True` to delete or to replace a file) |
+| | `notebook_notes` | Engine 2 (RPC) | List, create, update, or delete (`confirm=True`) persistent notes inside a notebook |
 
 ---
 
 ## 📦 Versioning & Changelog
 
 This project follows strict, transparent versioning. **Every version update and change made to the repository must be documented, explained, and recorded in this section of `README.md`** (and kept synchronized across `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`).
+
+### `v1.6.1` (2026-12-28) — Safe Sharing, Project-Only Files & Visible Refusals
+
+- **What Changes When You Upgrade**:
+  - Scripts and prompts that open a public link, delete a note, or replace an existing file must now pass `confirm=True` (CLI: `--confirm`).
+  - `sync`, `artifacts download`, and `chat export` work only inside a project folder, never the home directory: run them from that folder, or pass `-w <dir>` before the command (`workspace_dir` in MCP tools). To upload a file from `~/Downloads`, copy it into the project first.
+  - Artifact downloads and chat exports no longer write to hidden files or folders, even with `confirm=True`.
+- **Sharing With One Person No Longer Opens the Public Link (`mcp_server.py`, `engines/rpc_bridge.py`)**:
+  - **Why**: With Engine 2, `notebook_share(email="...")` ignored the address and made the notebook readable by anyone with the link. A call without arguments did the same.
+  - **How**: `email` now gives access to that person only, through `sharing.add_user` of `notebooklm-py` (`PROJECT_ROLE_READER` or `PROJECT_ROLE_WRITER`, and `PROJECT_ROLE_NOT_SHARED` to revoke). `public=True` requires `confirm=True`, incomplete or contradictory calls are refused, and the reply reports the link state returned by Google. This needs `notebooklm-py` 0.3.0 or later; with an older release the tool fails and changes nothing.
+- **Uploads Stay Inside the Project (`config.py`, `mcp_server.py`)**:
+  - **Why**: Without `workspace_dir`, `notebook_sync_files` accepted any readable file, including `~/.netrc` and Google Cloud credentials. The home directory was accepted as a workspace, and few secret file names were blocked (`token.json`, `*.pem`, `prod.env`, and `terraform.tfstate` went through).
+  - **How**: `validate_workspace_file_path()` always applies a project root, refuses `/`, the home directory and its parents, blocks a wider set of credential names and folders, and recognizes private keys by content, since Google names service account keys `<project>-<hash>.json`. Every file is checked before the first upload, so a refused file no longer leaves the others already sent.
+- **Existing Files Are Replaced Only With Your Agreement (`config.py`, `mcp_server.py`, `cli.py`)**:
+  - **Why**: An artifact download or a chat export could silently replace a `Makefile`, or write a CI workflow or an editor task that runs on its own.
+  - **How**: `validate_workspace_output_path()` raises `OutputFileExistsError` on an existing file, which tools return as `confirmation_required` (`action: "overwrite_file"`). Hidden files and folders are always refused.
+- **Deleting a Note Requires `confirm=True` (`mcp_server.py`, `cli.py`)**:
+  - **Why**: It was the only permanent deletion without the guardrail introduced in `v1.3.0`.
+  - **How**: Added `confirm` to `notebook_notes` and `--confirm` to `agy-gemini-notebook notes delete`.
+- **Google Cloud Region Kept (`config.py`, `mcp_server.py`, `sidecars/notebook_context_panel/server.py`)**:
+  - **Why**: Attaching or creating a notebook rewrote `.agents/notebook.json` without its region and engine ID, so an `eu` workspace went back to `global`, and `GCP_LOCATION` was then ignored. Filtering the sources of another notebook in the Sidecar also dropped `strict_official_only`.
+  - **How**: All three now go through `updated_binding()`, which keeps every setting the call does not change, and `notebook_create` records the region it used. A `global` region stored by an earlier version reads as "not set", so `GCP_LOCATION` and `GCP_ENDPOINT_LOCATION` apply again.
+- **Enterprise Answers State Their Scope (`mcp_server.py`)**:
+  - **Why**: Discovery Engine's `:answer` endpoint queries a whole app and takes no notebook ID. Two different notebooks therefore returned the same answer, presented as grounded in each of them.
+  - **How**: These answers now carry `answer_scope: "discovery_engine_app"`, `requested_notebook_id`, `ignored_parameters`, and a `warning`; cross-notebook results carry a warning too. Routing is unchanged.
+- **The Sidecar Shows Refusals Instead of Successes (`sidecars/notebook_context_panel/`, `engines/router.py`)**:
+  - **Why**: When Google refused a request, the panel announced "Synced 0 workspace file(s)" in green, showed an empty notebook, or stayed silent. A failed session import was announced as "Connected" if an older session existed, and unticking every document uploaded all of them.
+  - **How**: The server forwards every refusal with its reason, and each call in `ui.html` names the only status that means success. An empty selection uploads nothing, and a download picks a free name (`report-2.md`) instead of replacing a file. In strict mode without an official engine, the message no longer claims that Google does not expose the operation.
+- **README Commands Checked by Tests (`README.md`, `tests/test_lot6_safety.py`, `tests/panel_harness.js`)**:
+  - **Why**: The documented `invoke` and `create` examples were rejected by the CLI.
+  - **How**: Fixed both, and the suite now parses every `agy-gemini-notebook` command of this file. Each defect above has a regression test that fails on `v1.6.0`; the panel tests run `ui.html` in Node.js and are skipped where it is missing.
 
 ### `v1.6.0` (2026-12-06) — Sidecar UI Studio Artifacts Panel, Keyring Status Badge & Positioning Polish
 
