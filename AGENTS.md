@@ -112,7 +112,7 @@ agy-gemini-notebook-plugin/
 
 ## 4. Next Development Steps (Roadmap)
 
-`Lots 1–10` (`v1.2.0` – `v1.10.0`, 24 consolidated MCP tools with `ToolAnnotations`, `256` regression tests) are completed and deployed on `main`, GitHub Releases, and PyPI. `Lot 11` (`v1.11.0`, first-class T3 Code support, Git linked-worktree binding inheritance, and standalone `panel` Web UI) is currently in local validation on `develop`. See **`next-steps.md`** at the repository root for the full release history and milestone checklists.
+`Lots 1–11` (`v1.2.0` – `v1.11.0`, 24 consolidated MCP tools with `ToolAnnotations`, `277` regression tests, first-class T3 Code support, Git linked-worktree binding inheritance, and standalone `panel` Web UI) are completed and deployed on `main`, GitHub Releases, and PyPI. See **`next-steps.md`** at the repository root for the full release history and milestone checklists.
 
 
 ---
