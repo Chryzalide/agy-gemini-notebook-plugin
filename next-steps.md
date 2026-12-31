@@ -198,10 +198,12 @@ This section serves as a **self-contained handoff specification** so a new Antig
 - [x] Added safe output size limits (`max_chars` and source-text `offset`/`next_offset`) with explicit `truncated`, `total_chars`, `returned_chars`, and `truncation_notice` metadata on `notebook_get_source_text`, `notebook_search_sources`, `notebook_chat(action="history"|"export")`, `notebook_research`, and `notebook_research_status` — without ever truncating files exported to disk (`output_path`).
 - [x] Verified Google's official `discoveryengine:v1alpha` Discovery Document for `projects.locations.notebooks.interactSources` (`POST .../notebooks/{notebookId}:interactSources`), implemented `GcpNotebookEnterpriseClient.interact_sources()`, and wired it as an opt-in route (`GCP_ENABLE_INTERACT_SOURCES=1` / `gcp_enable_interact_sources: true`) with EUC `403` fallback/remediation while keeping `servingConfigs:answer` (`GCP_ENGINE_ID`) as the default Enterprise Q&A path.
 - [x] Added dedicated regression tests in `tests/test_lot9_annotations_and_limits.py` and strengthened `test_mcp_stdio_server_handshake` (`243` tests total, `24` MCP tools).
+- [x] Validated with `ruff check .` (clean), `pytest -v` (`243 passed`), and wheel smoke test; promoted `develop` -> `staging` -> `main` at commit `05d7a36`, tagged `v1.9.0`, verified `CI` (runs `52982304629`, `52982313808`, `52982324182`) and `Release to PyPI` (run `52982333086`), and confirmed PyPI availability (`uv pip install --no-cache --refresh "agy-gemini-notebook-plugin[all]==1.9.0"` verified).
 
 ---
 
 ### Lot 10 (`v1.10.0`) — Reproducible Lockfile, Static Typing, Cross-OS CI, Single Version Source & GitHub Releases — ⏳ NEXT UP
-- [ ] Commit a reproducible `uv.lock` and define minimum dependency version bounds in `pyproject.toml`.
-- [ ] Add `mypy` static type checks, a `pytest` coverage gate, and a `macos-latest` / `windows-latest` CI matrix in `.github/workflows/ci.yml`.
-- [ ] Establish a single source of version truth across package metadata and automate GitHub Releases in `.github/workflows/release.yml`.
+- [ ] **Reproducible `uv.lock` & minimum dependency bounds**: generate and commit `uv.lock`, switch CI/release installs to `uv sync --locked --all-extras`, and tighten realistic minimum dependency version bounds in `pyproject.toml`.
+- [ ] **Static typing, coverage gate & cross-OS CI matrix**: add `mypy` configuration with a zero-error gate on `src/`, configure a `pytest-cov` coverage gate, and expand `.github/workflows/ci.yml` to run across `ubuntu-latest`, `macos-latest`, and `windows-latest`.
+- [ ] **Single source of version truth & automated GitHub Releases**: switch `pyproject.toml` to dynamic `[tool.hatch.version]` reading `src/agy_gemini_notebook/__init__.py` (with automated parity checks against `plugin.json`, `scripts/setup.sh`, and `sidecars/notebook_context_panel/ui.html`), and automate GitHub Release creation on `v*` tags in `.github/workflows/release.yml`.
+- [ ] **Regression tests (`tests/test_lot10_packaging_typing_and_ci.py`)**: validate `uv.lock` presence/schema, dynamic version resolution and parity, `mypy` config, coverage threshold, and updated CI/release workflows.
