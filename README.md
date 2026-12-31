@@ -1,6 +1,6 @@
 # 📓 Gemini Notebook by Chryzalide (`agy-gemini-notebook-plugin`)
 
-![Version](https://img.shields.io/badge/version-v1.8.0-blue)
+![Version](https://img.shields.io/badge/version-v1.9.0-blue)
 [![PyPI](https://img.shields.io/pypi/v/agy-gemini-notebook-plugin?color=3776AB&logo=pypi&logoColor=white)](https://pypi.org/project/agy-gemini-notebook-plugin/)
 [![CI](https://github.com/Chryzalide/agy-gemini-notebook-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/Chryzalide/agy-gemini-notebook-plugin/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)
@@ -40,13 +40,13 @@ Google's official `notebook.googleapis.com` Public Preview is a welcome step for
 
 ### Why Official-First, Workspace-Bound & 24 Consolidated Tools?
 
-| Capability / Dimension | Official Google API & Remote MCP (`notebook.googleapis.com`) | Typical Unofficial RPC-Only MCP Wrappers | **Gemini Notebook by Chryzalide (`v1.8.0`)** |
+| Capability / Dimension | Official Google API & Remote MCP (`notebook.googleapis.com`) | Typical Unofficial RPC-Only MCP Wrappers | **Gemini Notebook by Chryzalide (`v1.9.0`)** |
 | :--- | :--- | :--- | :--- |
 | **API Compliance & Strict Mode** | 100% official `v1` preview (no local MCP file upload) | Unofficial `batchexecute` RPCs only | **Official-First Tri-Engine** (`v1` + `v1alpha` + optional `NOTEBOOK_STRICT_OFFICIAL_ONLY=1`) |
 | **Account Coverage** | Personal Google Accounts only | Personal consumer accounts (`notebooklm.google.com`) | **Both Personal & Workspace/Enterprise** (`GCP_PROJECT_ID` + `GCP_PROJECT_NUMBER`) |
 | **Q&A, Deep Research & Studio** | Not available yet | Supported (no official fallback) | **Full Q&A (up to 5 notebooks), Deep Research, Studio Artifacts & Notes** |
 | **Workspace Context & Guardrails** | Stateless remote MCP | Stateless; often exposes raw paths & unguarded deletes | **`.agents/notebook.json` binding, aliases, source filter, path containment, `confirm=True` & OS Keyring** |
-| **MCP Context Footprint** | Write-only subset | Often 40–60+ single-purpose tools | **24 consolidated, action-based tools** + MCP Resources/Prompts |
+| **MCP Context Footprint** | Write-only subset | Often 40–60+ single-purpose tools | **24 consolidated, action-based tools** with `ToolAnnotations`, progress reporting & output limits + MCP Resources/Prompts |
 | **IDE & Visual UX** | Remote MCP URL only | Manual JSON config; CLI/MCP only | **`setup --target` (5 harnesses), `--ai`, `doctor --human` & Antigravity 2 Sidecar (Sources, Artifacts & Keyring badge)** |
 
 ---
@@ -58,7 +58,7 @@ Google's official `notebook.googleapis.com` Public Preview is a welcome step for
   - Handles `list`, `get`, `create`, `rename` (`PATCH`), `add_source` (`web`, `youtube`, `text`), and **chunked streaming Resumable `UploadSource` up to 200 MiB** directly from MCP/CLI (filling the gap in Google's remote MCP).
 - 🏢 **Engine 1b — Official Google Cloud Enterprise API (`v1alpha` Discovery Engine)**:
   - 100% official OAuth 2.0 authentication via `gcloud auth login` for Google Workspace / Enterprise accounts (`GCP_PROJECT_NUMBER` + `roles/discoveryengine.notebooklmUser`).
-  - Full CRUD, `batchDelete`, IAM sharing, local `uploadFile`, Drive/YouTube/web ingestion, Audio Overviews, and Enterprise Q&A (`servingConfigs:answer`). Google's answer endpoint takes no notebook ID, so these answers cover the whole Discovery Engine app (`GCP_ENGINE_ID`): each one says so (`answer_scope`, `warning`).
+  - Full CRUD, `batchDelete`, IAM sharing, local `uploadFile`, Drive/YouTube/web ingestion, Audio Overviews, Enterprise Q&A (`servingConfigs:answer` covering the whole `GCP_ENGINE_ID` app, clearly labelled via `answer_scope` and `warning`), and opt-in `v1alpha` `notebooks:interactSources` (`GCP_ENABLE_INTERACT_SOURCES=1`, notebook-scoped, subject to Google's EUC side-channel requirement).
 - 💬 **Engine 2 — Complementary RPC Bridge (`notebooklm-py`)**:
   - Automatically restricted only to capabilities missing from the official APIs—grounded Q&A with inline citations, passage search, autonomous Fast & Deep Research, full Studio Artifact lifecycle (`notebook_artifacts`: list, workspace-confined downloads, Google Docs/Sheets export, 0-based slide revision, and `confirm=True` deletion guardrails) plus typed `options` on `notebook_generate_artifact` (Audio, Briefing Docs, Study Guides, Mind Maps, Quizzes, Flashcards, Slide Decks, Data Tables, Infographics, Video), Notes, and consumer delete/share/Drive.
   - Supports **Strict Official-Only Mode** (`NOTEBOOK_STRICT_OFFICIAL_ONLY=1`) to hard-block all unofficial RPC calls.
@@ -447,12 +447,12 @@ agy-gemini-notebook artifacts revise-slide <artifact_id> --slide-index 0 --promp
 | | `notebook_add_source` | Tri-Engine (`1a > 1b > 2`) | Ingest a web URL, raw text, YouTube video (`v1`/`v1alpha`/`rpc`), or Google Drive document (`1b`/`2`) |
 | | `notebook_sync_drive` | Engine 2 (RPC) | Preview stale Google Drive sources (`apply=False`) and refresh stale sources (`apply=True`) |
 | | `notebook_delete_sources` | Engine 1b / Engine 2 | Delete specific sources from a notebook (requires `confirm=True`) |
-| | `notebook_search_sources` | Engine 2 (RPC) | Keyword/semantic search across sources inside a notebook |
-| | `notebook_get_source_text` | Engine 2 (RPC) | Extract the full indexed plain text of a specific source |
-| **Grounded Q&A & Research** | `notebook_query` | Engine 1b (`engine_id`) / Engine 2 | Ask a grounded RAG question against 1 or up to 5 notebooks concurrently (`notebook_ids`) with inline citations; Enterprise answers cover the whole `GCP_ENGINE_ID` app and say so |
-| | `notebook_chat` | Engine 2 (RPC) | Manage chat persona/settings (`settings`, `configure`), `history`, workspace-safe Markdown `export` (`confirm=True` to replace a file), and `delete_conversation` (`confirm=True`) |
-| | `notebook_research` | Engine 2 (RPC) | Launch **Fast Research** (`fast`), **Deep Research** (`deep`), or **Source Discovery** (`discover`) on Web or Drive |
-| | `notebook_research_status` | Engine 2 (RPC) | Poll or cancel an asynchronous research task and auto-import discovered sources |
+| | `notebook_search_sources` | Engine 2 (RPC) | Keyword/semantic search across sources inside a notebook (bounded by `max_chars`) |
+| | `notebook_get_source_text` | Engine 2 (RPC) | Extract the full indexed plain text of a specific source (`max_chars` & `offset` pagination) |
+| **Grounded Q&A & Research** | `notebook_query` | Engine 1b (`engine_id` / opt-in `interactSources`) / Engine 2 | Ask a grounded RAG question against 1 or up to 5 notebooks concurrently (`notebook_ids`) with inline citations; `servingConfigs:answer` covers the whole `GCP_ENGINE_ID` app, while opt-in `GCP_ENABLE_INTERACT_SOURCES=1` targets `notebooks:interactSources` |
+| | `notebook_chat` | Engine 2 (RPC) | Manage chat persona/settings (`settings`, `configure`), `history` (`max_chars`), workspace-safe Markdown `export` (untruncated on disk, inline preview bounded by `max_chars`, `confirm=True` to replace a file), and `delete_conversation` (`confirm=True`) |
+| | `notebook_research` | Engine 2 (RPC) | Launch **Fast Research** (`fast`), **Deep Research** (`deep`), or **Source Discovery** (`discover`) on Web or Drive (MCP progress + `max_chars`) |
+| | `notebook_research_status` | Engine 2 (RPC) | Poll or cancel an asynchronous research task and auto-import discovered sources (MCP progress + `max_chars`) |
 | **Studio Artifacts & Notes** | `notebook_create_audio` | Engine 1b / Engine 2 | Generate a podcast **Audio Overview** |
 | | `notebook_generate_artifact` | Engine 2 (RPC) | Generate a Briefing Doc, Study Guide, Mind Map, Quiz, Flashcards, Slide Deck, Data Table, Infographic, or Video (with optional style/format `options`) |
 | | `notebook_artifacts` | Engine 2 (RPC) | List Studio artifacts, `download` safely inside the workspace, `export` to Google Docs/Sheets, `revise_slide`, or `delete` (`confirm=True` to delete or to replace a file) |
@@ -463,6 +463,23 @@ agy-gemini-notebook artifacts revise-slide <artifact_id> --slide-index 0 --promp
 ## 📦 Versioning & Changelog
 
 This project follows strict, transparent versioning. **Every version update and change made to the repository must be documented, explained, and recorded in this section of `README.md`** (and kept synchronized across `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`).
+
+### `v1.9.0` (2026-12-31) — MCP Tool Annotations, Progress Notifications, Safe Output Size Limits & Enterprise `interactSources` (`v1alpha`)
+
+- **MCP `ToolAnnotations` Across All 24 Tools (`src/agy_gemini_notebook/mcp_server.py`, `tests/test_rpc_bridge_and_mcp.py`, `tests/test_lot9_annotations_and_limits.py`)**:
+  - **Why**: MCP clients and agent harnesses rely on standard `ToolAnnotations` (`title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) to decide approval prompts, retry behavior, and UI grouping without parsing prose descriptions.
+  - **How**: Added explicit `ToolAnnotations` to every `@mcp.tool(...)` decorator across all `24` consolidated tools (`readOnlyHint=True` on pure readers `notebook_status`, `notebook_list`, `notebook_get`, `notebook_search_sources`, `notebook_get_source_text`; `destructiveHint=True` on `notebook_delete`, `notebook_delete_sources`, `notebook_artifacts`, `notebook_chat`, `notebook_notes`, `notebook_share`; `destructiveHint=False` with accurate `idempotentHint` and `openWorldHint` values on the remaining tools). Verified live over stdio JSON-RPC in `test_mcp_stdio_server_handshake` and exhaustively in `tests/test_lot9_annotations_and_limits.py`.
+- **Advisory MCP Progress Notifications (`src/agy_gemini_notebook/mcp_server.py`, `src/agy_gemini_notebook/engines/rpc_bridge.py`)**:
+  - **Why**: Multi-file syncs, Google Drive freshness refreshes, Deep Research runs, artifact generation, and workspace downloads can take seconds to minutes; clients with a progress bar benefit from live step updates without breaking direct Python, CLI, or Sidecar callers.
+  - **How**: Added optional `ctx: Context | None = None` (automatically hidden from each tool's JSON `inputSchema`) plus `_emit_progress()` / `_make_progress_callback()` (tolerating 2-arg and 3-arg `report_progress` signatures and suppressing transport errors) and optional `progress_callback` hooks in `NotebookRpcBridge`. Emits strictly increasing progress updates across `notebook_sync_files`, `notebook_sync_drive`, `notebook_research`, `notebook_research_status`, `notebook_create_audio`, `notebook_generate_artifact`, and `notebook_artifacts(action="download"|"revise_slide")`.
+- **Safe Output Size Limits & Pagination Metadata (`src/agy_gemini_notebook/mcp_server.py`, `src/agy_gemini_notebook/cli.py`)**:
+  - **Why**: Unbounded source full-text payloads, passage searches, chat histories, inline Markdown exports, and Deep Research reports can exhaust an agent's context window.
+  - **How**: Added safe default caps (`DEFAULT_SOURCE_TEXT_MAX_CHARS=50_000`, `DEFAULT_CHAT_MAX_CHARS=50_000`, `DEFAULT_RESEARCH_REPORT_MAX_CHARS=50_000`, `DEFAULT_SEARCH_SOURCES_MAX_CHARS=30_000`) plus optional `max_chars` (CLI `--max-chars`) and `offset` / `next_offset` pagination on `notebook_get_source_text`. All capped responses expose `truncated`, `total_chars`, `returned_chars`, and `truncation_notice`, while `notebook_chat(action="export", output_path=...)` always writes the **complete untruncated transcript** to disk (`file_truncated: false`, `saved_chars`).
+- **Official Enterprise `v1alpha` `notebooks:interactSources` Exploration & Opt-In Client (`src/agy_gemini_notebook/config.py`, `src/agy_gemini_notebook/engines/gcp_enterprise_rest.py`, `src/agy_gemini_notebook/engines/router.py`, `src/agy_gemini_notebook/mcp_server.py`)**:
+  - **Why**: Inspection of Google's official `discoveryengine:v1alpha` REST Discovery Document confirmed that `POST .../notebooks/{notebookId}:interactSources` (`inputSources` + `freeFormAction.userQuery`) is publicly defined with notebook-scoped answers and citations, but explicitly carries the note `"Needs a side channel with the user's EUC"` (End-User Credentials).
+  - **How**: Implemented `GcpNotebookEnterpriseClient.interact_sources()` (with strict `_safe_segment` validation, automatic `get_notebook()` source ID resolution when omitted, citation normalization, cached `gcloud` token, `401` refresh, `429` `Retry-After` retry, and `404` -> `NotebookNotFoundError`). Kept `servingConfigs:answer` (`GCP_ENGINE_ID`) as the default Enterprise Q&A route and wired `interactSources` as an opt-in via `GCP_ENABLE_INTERACT_SOURCES=1` (or `gcp_enable_interact_sources: true` in `.agents/notebook.json`), falling back to `servingConfigs:answer` or returning actionable EUC remediation on HTTP `403`.
+- **Dedicated Lot 9 Regression Suite & Docs Sync (`tests/test_lot9_annotations_and_limits.py`, `README.md`, `AGENTS.md`, `next-steps.md`, `SKILL.md`, `rules/AGENTS.md`, `scripts/setup.sh`, `sidecars/notebook_context_panel/ui.html`)**:
+  - **Why & How**: Added comprehensive tests for all 24 `ToolAnnotations`, live in-memory MCP `Client` progress callbacks, truncation/pagination and untruncated disk export guarantees, and `interactSources` payload/retry/fallback behavior (`243` tests total, keeping exactly `24` MCP tools and without adding `uv.lock`, which remains scheduled for `v1.10.0`).
 
 ### `v1.8.0` (2026-12-31) — Idempotent Fingerprint Sync, HTTP `429` Retry, Full Pagination, Session Expiry Detection, Auto-Engine Reset & `gcloud` Token Cache
 

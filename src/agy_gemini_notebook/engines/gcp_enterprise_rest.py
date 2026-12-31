@@ -40,6 +40,26 @@ def _safe_segment(raw_value: str, field_name: str = "resource_id") -> str:
     return quote(cleaned, safe="")
 
 
+def _extract_enterprise_source_id(raw_src: Any) -> str | None:
+    """Extract and validate a bare source ID from a Discovery Engine `Source` entry."""
+    if not isinstance(raw_src, dict):
+        return None
+    candidate: Any = None
+    raw_sid = raw_src.get("sourceId")
+    if isinstance(raw_sid, dict):
+        candidate = raw_sid.get("id")
+    elif raw_sid is not None:
+        candidate = raw_sid
+    if candidate is None and raw_src.get("name"):
+        candidate = str(raw_src["name"]).rsplit("/", 1)[-1]
+    if candidate is None:
+        return None
+    text = str(candidate).strip()
+    if not text:
+        return None
+    return extract_and_validate_resource_id(text, "source_id")
+
+
 def _raise_for_notebook_response(resp: httpx.Response, notebook_id: str | None = None) -> None:
     """Translate HTTP 404 responses on notebook endpoints into `NotebookNotFoundError`."""
     if resp.status_code == 404 and notebook_id:
@@ -79,6 +99,7 @@ class GcpNotebookEnterpriseClient:
         location: str | None = None,
         endpoint_location: str | None = None,
         engine_id: str | None = None,
+        enable_interact_sources: bool | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.config = config or PluginConfig()
@@ -93,6 +114,11 @@ class GcpNotebookEnterpriseClient:
             extract_and_validate_resource_id(raw_engine, "gcp_engine_id")
             if raw_engine and raw_engine.strip()
             else None
+        )
+        self.enable_interact_sources = bool(
+            enable_interact_sources
+            if enable_interact_sources is not None
+            else self.config.gcp_enable_interact_sources
         )
         self._transport = transport
 
@@ -472,5 +498,108 @@ class GcpNotebookEnterpriseClient:
             "answer": answer_text,
             "citations": citations,
             "references": references,
+            "raw": data,
+        }
+
+    # -------------------------------------------------------------------------
+    # Notebook-Scoped Grounded Interaction (`notebooks:interactSources`, v1alpha)
+    # -------------------------------------------------------------------------
+
+    async def interact_sources(
+        self,
+        notebook_id: str,
+        question: str,
+        source_ids: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Query specific sources of a notebook via `POST .../notebooks/{notebookId}:interactSources`.
+
+        Note: Google's Discovery Engine `v1alpha` discovery document specifies that
+        `interactSources` requires `discoveryengine.notebooks.interactSources` IAM
+        permission and an End-User-Credential (EUC) side channel.
+        """
+        clean_nb = extract_and_validate_resource_id(notebook_id, "notebook_id")
+        safe_nb = _safe_segment(notebook_id, "notebook_id")
+        cleaned_question = (question or "").strip()
+        if not cleaned_question:
+            raise ValueError("`question` must be a non-empty string.")
+
+        resolved_source_ids: list[str] = []
+        seen: set[str] = set()
+        if source_ids is not None:
+            if not source_ids:
+                raise ValueError(
+                    "`interactSources` requires at least one source ID in `source_ids`."
+                )
+            for raw_sid in source_ids:
+                sid = extract_and_validate_resource_id(str(raw_sid), "source_id")
+                if sid not in seen:
+                    seen.add(sid)
+                    resolved_source_ids.append(sid)
+        else:
+            nb_data = await self.get_notebook(clean_nb)
+            for raw_src in nb_data.get("sources") or []:
+                sid = _extract_enterprise_source_id(raw_src)
+                if sid and sid not in seen:
+                    seen.add(sid)
+                    resolved_source_ids.append(sid)
+            if not resolved_source_ids:
+                raise ValueError(
+                    f"Notebook {clean_nb!r} has no ingested sources for `interactSources`."
+                )
+
+        url = f"{self.base_url}/notebooks/{safe_nb}:interactSources"
+        payload: dict[str, Any] = {
+            "inputSources": [{"sourceId": {"id": sid}} for sid in resolved_source_ids],
+            "freeFormAction": {"userQuery": cleaned_question},
+        }
+        resp = await self._request(
+            "POST",
+            url,
+            notebook_id=clean_nb,
+            json_body=payload,
+            timeout=60.0,
+        )
+        data = resp.json()
+        raw_resp = data.get("response") if isinstance(data, dict) else None
+        if isinstance(raw_resp, dict):
+            answer_text = str(raw_resp.get("response") or "")
+        elif raw_resp is not None:
+            answer_text = str(raw_resp)
+        else:
+            answer_text = ""
+
+        normalized_citations: list[dict[str, Any]] = []
+        raw_citations = data.get("citations") if isinstance(data, dict) else None
+        for item in raw_citations or []:
+            if not isinstance(item, dict):
+                continue
+            src_attr = item.get("sourceAttribution")
+            ingested = src_attr.get("ingestedSource") if isinstance(src_attr, dict) else None
+            src_obj = ingested.get("source") if isinstance(ingested, dict) else None
+            obj_id = item.get("objectId")
+            cited_text = item.get("text")
+            normalized_citations.append(
+                {
+                    "source_id": src_obj.get("id") if isinstance(src_obj, dict) else None,
+                    "revision_id": (
+                        ingested.get("revisionId") if isinstance(ingested, dict) else None
+                    ),
+                    "cited_text": cited_text,
+                    "text": cited_text,
+                    "score": item.get("score"),
+                    "object_id": obj_id.get("id") if isinstance(obj_id, dict) else None,
+                }
+            )
+
+        return {
+            "status": "ok",
+            "engine": "gcp_enterprise_rest",
+            "compliance_status": "official_google_cloud_api",
+            "answer_scope": "notebook_sources",
+            "notebook_id": clean_nb,
+            "source_ids": resolved_source_ids,
+            "question": cleaned_question,
+            "answer": answer_text,
+            "citations": normalized_citations,
             "raw": data,
         }

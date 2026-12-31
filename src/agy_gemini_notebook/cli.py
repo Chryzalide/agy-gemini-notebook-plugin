@@ -56,7 +56,7 @@ def format_ai_reference() -> str:
 
 ## Architecture & Compliance (Official-First Tri-Engine)
 - **Engine 1a (`google_notebook_v1`)**: `notebook.googleapis.com/v1` via gcloud ADC + `GCP_PROJECT_ID` (personal Google Accounts: CRUD, rename, web/YouTube/text sources, 200 MiB UploadSource).
-- **Engine 1b (`gcp_enterprise_rest`)**: `discoveryengine.googleapis.com/v1alpha` via `gcloud auth login` + `GCP_PROJECT_NUMBER` (Google Workspace/Enterprise + optional `GCP_ENGINE_ID` Q&A).
+- **Engine 1b (`gcp_enterprise_rest`)**: `discoveryengine.googleapis.com/v1alpha` via `gcloud auth login` + `GCP_PROJECT_NUMBER` (Workspace/Enterprise + optional `GCP_ENGINE_ID` Q&A or opt-in `GCP_ENABLE_INTERACT_SOURCES=1` for `notebooks:interactSources`).
 - **Engine 2 (`rpc_bridge`)**: Complementary `notebooklm-py` bridge via `--browser-cookies` (Q&A, Deep Research, full-text/search, Studio artifacts, chat, Drive resync, notes). Never siphons Antigravity/Gemini CLI OAuth; never launches Playwright on `accounts.google.com`.
 - **Strict Official-Only**: Set `NOTEBOOK_STRICT_OFFICIAL_ONLY=1` (or `strict_official_only: true` in `.agents/notebook.json`) to hard-block Engine 2.
 
@@ -79,13 +79,13 @@ def format_ai_reference() -> str:
 - **Grounded Q&A & Chat**:
   - `agy-gemini-notebook invoke [-t <id|alias|title>] [-q "<question>"]`
   - `agy-gemini-notebook query "<question>" [--notebooks a,b] [-c <conv_id>] [--save-as-note]` (up to 5 notebooks)
-  - `agy-gemini-notebook chat settings|configure|history|export -o <workspace_path> [--confirm]|delete <conv_id> --confirm`
+  - `agy-gemini-notebook chat settings|configure|history|export -o <workspace_path> [--confirm] [--max-chars <n>]|delete <conv_id> --confirm`
 - **Sources & Drive Sync**:
-  - `agy-gemini-notebook search "<query>" [-l 10]` | `sync <file...>` | `add-source --type text|web|youtube|gdrive <val>`
+  - `agy-gemini-notebook search "<query>" [-l 10] [--max-chars <n>]` | `sync <file...>` | `add-source --type text|web|youtube|gdrive <val>`
   - `agy-gemini-notebook sync-drive [--apply] [--source-id <id>]` | `delete-sources <id...> --confirm`
-- **Research & Studio (24 MCP Tools via `agy-gemini-notebook mcp --transport stdio|sse|streamable-http`)**:
-  - `agy-gemini-notebook research "<topic>" [-m fast|deep|discover] [-s web|drive] [--new-notebook "<title>"]`
-  - `agy-gemini-notebook research-status [--report-id <id>] [--wait] [--import-sources]`
+- **Research & Studio (24 MCP Tools w/ ToolAnnotations via `agy-gemini-notebook mcp --transport stdio|sse|streamable-http`)**:
+  - `agy-gemini-notebook research "<topic>" [-m fast|deep|discover] [-s web|drive] [--new-notebook "<title>"] [--max-chars <n>]`
+  - `agy-gemini-notebook research-status [--report-id <id>] [--wait] [--import-sources] [--max-chars <n>]`
   - `agy-gemini-notebook audio [-f "<focus>"]` | `generate <type> [-i "<instructions>"] [--options '{{...}}']`
   - `agy-gemini-notebook artifacts list|download <type> <path> [--confirm]|export <id> --export-type docs|sheets|revise-slide <id> --slide-index 0 --prompt "..."|delete <id> --confirm`
   - `agy-gemini-notebook notes list|get|create|update|delete [-t "<title>"] [-c "<text>"] [--note-id <id>] [--confirm]`
@@ -267,12 +267,15 @@ async def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
             workspace_dir=args.workspace,
         )
     if cmd == "search":
-        return await notebook_search_sources(
-            query=args.query,
-            notebook_id=args.notebook_id,
-            limit=args.limit,
-            workspace_dir=args.workspace,
-        )
+        search_kwargs: dict[str, Any] = {
+            "query": args.query,
+            "notebook_id": args.notebook_id,
+            "limit": args.limit,
+            "workspace_dir": args.workspace,
+        }
+        if getattr(args, "max_chars", None) is not None:
+            search_kwargs["max_chars"] = args.max_chars
+        return await notebook_search_sources(**search_kwargs)
     if cmd == "sync":
         sync_kwargs: dict[str, Any] = {
             "file_paths": args.files,
@@ -295,36 +298,42 @@ async def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
             workspace_dir=args.workspace,
         )
     if cmd == "research":
-        return await notebook_research(
-            query=args.query,
-            mode=args.mode,
-            source=args.source,
-            wait=not args.no_wait,
-            import_sources=not args.no_import,
-            cited_only=args.cited_only,
-            timeout=args.timeout,
-            notebook_id=args.notebook_id,
-            create_notebook_title=args.new_notebook,
-            workspace_dir=args.workspace,
-        )
+        research_kwargs: dict[str, Any] = {
+            "query": args.query,
+            "mode": args.mode,
+            "source": args.source,
+            "wait": not args.no_wait,
+            "import_sources": not args.no_import,
+            "cited_only": args.cited_only,
+            "timeout": args.timeout,
+            "notebook_id": args.notebook_id,
+            "create_notebook_title": args.new_notebook,
+            "workspace_dir": args.workspace,
+        }
+        if getattr(args, "max_chars", None) is not None:
+            research_kwargs["max_chars"] = args.max_chars
+        return await notebook_research(**research_kwargs)
     if cmd == "research-status":
         effective_task_id = (
             getattr(args, "poll_task_id", None)
             or getattr(args, "report_id", None)
             or args.task_id
         )
-        return await notebook_research_status(
-            task_id=effective_task_id,
-            report_id=getattr(args, "report_id", None),
-            poll_task_id=getattr(args, "poll_task_id", None),
-            wait=args.wait,
-            import_sources=args.import_sources,
-            cited_only=args.cited_only,
-            timeout=args.timeout,
-            cancel=args.cancel,
-            notebook_id=args.notebook_id,
-            workspace_dir=args.workspace,
-        )
+        rstat_kwargs: dict[str, Any] = {
+            "task_id": effective_task_id,
+            "report_id": getattr(args, "report_id", None),
+            "poll_task_id": getattr(args, "poll_task_id", None),
+            "wait": args.wait,
+            "import_sources": args.import_sources,
+            "cited_only": args.cited_only,
+            "timeout": args.timeout,
+            "cancel": args.cancel,
+            "notebook_id": args.notebook_id,
+            "workspace_dir": args.workspace,
+        }
+        if getattr(args, "max_chars", None) is not None:
+            rstat_kwargs["max_chars"] = args.max_chars
+        return await notebook_research_status(**rstat_kwargs)
     if cmd == "audio":
         return await notebook_create_audio(
             episode_focus=args.focus,
@@ -420,24 +429,30 @@ async def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
                 workspace_dir=args.workspace,
             )
         if c_act == "history":
-            return await notebook_chat(
-                action="history",
-                limit=args.limit,
-                conversation_id=args.conversation_id,
-                notebook_id=args.notebook_id,
-                workspace_dir=args.workspace,
-            )
+            hist_kwargs: dict[str, Any] = {
+                "action": "history",
+                "limit": args.limit,
+                "conversation_id": args.conversation_id,
+                "notebook_id": args.notebook_id,
+                "workspace_dir": args.workspace,
+            }
+            if getattr(args, "max_chars", None) is not None:
+                hist_kwargs["max_chars"] = args.max_chars
+            return await notebook_chat(**hist_kwargs)
         if c_act == "export":
-            return await notebook_chat(
-                action="export",
-                limit=args.limit,
-                conversation_id=args.conversation_id,
-                output_path=args.output_path,
-                title=args.title,
-                confirm=args.confirm,
-                notebook_id=args.notebook_id,
-                workspace_dir=args.workspace,
-            )
+            exp_kwargs: dict[str, Any] = {
+                "action": "export",
+                "limit": args.limit,
+                "conversation_id": args.conversation_id,
+                "output_path": args.output_path,
+                "title": args.title,
+                "confirm": args.confirm,
+                "notebook_id": args.notebook_id,
+                "workspace_dir": args.workspace,
+            }
+            if getattr(args, "max_chars", None) is not None:
+                exp_kwargs["max_chars"] = args.max_chars
+            return await notebook_chat(**exp_kwargs)
         if c_act == "delete":
             return await notebook_chat(
                 action="delete_conversation",
@@ -748,6 +763,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("query", help="Search query.")
     p_search.add_argument("-n", "--notebook-id", default=None, help="Notebook ID or alias.")
     p_search.add_argument("-l", "--limit", type=int, default=10, help="Max passage matches.")
+    p_search.add_argument(
+        "--max-chars",
+        type=int,
+        default=None,
+        help="Maximum characters of matched passage text to return.",
+    )
 
     # sync
     p_sync = sub.add_parser("sync", help="Upload local workspace files into a notebook.")
@@ -817,6 +838,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Import only sources cited in the Deep Research report.",
     )
     p_res.add_argument("--timeout", type=float, default=600.0, help="Wait timeout in seconds.")
+    p_res.add_argument(
+        "--max-chars",
+        type=int,
+        default=None,
+        help="Maximum characters of research summary/report text to return.",
+    )
 
     # research-status
     p_rstat = sub.add_parser("research-status", help="Poll, wait on, import, or cancel a research run.")
@@ -841,6 +868,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_rstat.add_argument("--cited-only", action="store_true", help="Import only cited sources.")
     p_rstat.add_argument("--cancel", action="store_true", help="Cancel the research run.")
     p_rstat.add_argument("--timeout", type=float, default=600.0, help="Wait timeout in seconds.")
+    p_rstat.add_argument(
+        "--max-chars",
+        type=int,
+        default=None,
+        help="Maximum characters of research summary/report text to return.",
+    )
 
     # audio
     p_audio = sub.add_parser("audio", help="Generate an Audio Overview podcast.")
@@ -939,6 +972,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_chat_hist = chat_sub.add_parser("history", help="Fetch Q&A conversation history.")
     p_chat_hist.add_argument("-l", "--limit", type=int, default=100, help="Max turns to fetch.")
+    p_chat_hist.add_argument(
+        "--max-chars",
+        type=int,
+        default=None,
+        help="Maximum characters of chat history text to return.",
+    )
     p_chat_hist.add_argument("-c", "--conversation-id", default=None, help="Specific conversation ID.")
     p_chat_hist.add_argument("-n", "--notebook-id", default=None, help="Notebook ID or alias.")
 
@@ -956,6 +995,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Replace the output file if it already exists.",
     )
     p_chat_exp.add_argument("-l", "--limit", type=int, default=100, help="Max turns to export.")
+    p_chat_exp.add_argument(
+        "--max-chars",
+        type=int,
+        default=None,
+        help="Maximum characters of inline Markdown preview to return (file on disk is never truncated).",
+    )
     p_chat_exp.add_argument("-c", "--conversation-id", default=None, help="Specific conversation ID.")
     p_chat_exp.add_argument("-n", "--notebook-id", default=None, help="Notebook ID or alias.")
 

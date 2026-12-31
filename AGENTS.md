@@ -52,8 +52,9 @@ Our technical investigation combines three complementary APIs under an **Officia
   - `notebooks.sources.uploadFile` (`POST https://{ENDPOINT_LOCATION}-discoveryengine.googleapis.com/upload/v1alpha/.../notebooks/{notebookId}/sources:uploadFile`) — raw binary upload (`X-Goog-Upload-Protocol: raw`, `X-Goog-Upload-File-Name`) supporting `.pdf`, `.txt`, `.md`, `.docx`, `.pptx`, `.xlsx`, audio (`.mp3`, `.wav`, `.m4a`), and images (`.png`, `.jpg`).
   - `notebooks.sources.get` & `notebooks.sources.batchDelete`
   - `notebooks.audioOverviews.create` & `notebooks.audioOverviews.delete`
+  - `notebooks.interactSources` (`POST .../notebooks/{notebookId}:interactSources`) — implemented on `GcpNotebookEnterpriseClient.interact_sources()` and wired as an **opt-in** Enterprise Q&A path via `GCP_ENABLE_INTERACT_SOURCES=1` (or `gcp_enable_interact_sources: true` in `.agents/notebook.json`). Google's `v1alpha` discovery document notes it requires `discoveryengine.notebooks.interactSources` IAM permission and an End-User-Credential (EUC) side channel, so `servingConfigs:answer` (`GCP_ENGINE_ID`) remains the default Enterprise Q&A route.
 - **Important Limitation of Official `v1alpha` REST API:**
-  The official `notebooks` resource in `v1alpha` is currently a **Provisioning, Source Ingestion & Audio Overview API**. It does **not** yet expose a `:query` or `:converse` method on the `notebooks` resource itself, and `sources.get` returns only metadata (`wordCount`, `tokenCount`, `status`), not raw source text.
+  The official `notebooks` resource in `v1alpha` is primarily a **Provisioning, Source Ingestion & Audio Overview API** (`sources.get` returns only metadata such as `wordCount`, `tokenCount`, and `status`, not raw source text). While `notebooks:interactSources` is documented in `discoveryengine:v1alpha`, Google's schema notes an EUC side-channel requirement; if rejected (`403`), the plugin falls back to `servingConfigs:answer` when `GCP_ENGINE_ID` is configured or returns actionable remediation.
 
 ### Engine 2: RPC Bridge (`rpc_bridge.py` — Consumer & Enterprise Grounded Q&A)
 - To support **conversational RAG (`notebook_query`)** with inline citations, **full-text extraction (`notebook_get_source_text`)**, and **consumer Google accounts (`notebooklm.google.com`)**, Engine 2 wraps the community RPC protocol (`batchexecute` / `Orchestrate` via `notebooklm-py` or inspired by `jacob-bd/gemini-notebook-mcp-cli`).
@@ -110,9 +111,8 @@ agy-gemini-notebook-plugin/
 
 ## 4. Next Development Steps (Roadmap)
 
-`Lots 1–8` (`v1.2.0` – `v1.8.0`, 24 consolidated MCP tools, `234` regression tests) are completed and deployed on `main` and PyPI. See **`next-steps.md`** at the repository root for the detailed task-by-task implementation and testing checklists for the upcoming releases:
-1. **`Lot 9 (v1.9.0)` — MCP Tool Annotations (`readOnlyHint`, `destructiveHint`, etc.), Progress & Output Size Limits, and Enterprise `interactSources` (`v1alpha`) Exploration**
-2. **`Lot 10 (v1.10.0)` — Reproducible `uv.lock` & Minimum Dependency Bounds, `mypy` + Coverage Gate + macOS/Windows CI Matrix, Single Version Source & GitHub Releases**
+`Lots 1–9` (`v1.2.0` – `v1.9.0`, 24 consolidated MCP tools with `ToolAnnotations`, `243` regression tests) are completed and deployed on `main` and PyPI. See **`next-steps.md`** at the repository root for the detailed task-by-task implementation and testing checklists for the upcoming release:
+1. **`Lot 10 (v1.10.0)` — Reproducible `uv.lock` & Minimum Dependency Bounds, `mypy` + Coverage Gate + macOS/Windows CI Matrix, Single Version Source & GitHub Releases**
 
 
 ---
@@ -126,7 +126,7 @@ Author: **Souryan Augé** (`https://souryan-auge.fr/`)
 - **`staging`**: Pre-production branch dedicated to real-world integration and E2E testing (`origin/staging`).
 - **`main`**: Stable production branch (`origin/main`).
 - **Mandatory Versioning & Changelog in `README.md`**:
-  - Current release baseline: **`v1.8.0`** (`1.8.0` in `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`, deployed on `develop`, `staging`, `main`, and PyPI).
+  - Current release baseline: **`v1.9.0`** (`1.9.0` in `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`, deployed on `develop`, `staging`, `main`, and PyPI).
   - **Every change made to this repository MUST be versioned, documented, explained (why & how), and recorded in the `## 📦 Versioning & Changelog` section of `README.md`.**
 - **100% English Codebase & Docs**: Even when conversing with the user in French, all files in the repository (code, comments, docstrings, UI, `README.md`, `SKILL.md`, commit messages) MUST be written **100% in English**.
 - **Zero Local Path Leaks**: Never commit local machine filesystem paths, usernames, mount points, or private environment details to any tracked file in this public repository.

@@ -459,6 +459,10 @@ class WorkspaceNotebookBinding(BaseModel):
         default=None,
         description="Optional Discovery Engine app/engine ID for Enterprise Grounded Q&A",
     )
+    gcp_enable_interact_sources: bool | None = Field(
+        default=None,
+        description="Opt-in to Enterprise v1alpha `notebooks:interactSources` for notebook-scoped Q&A",
+    )
 
     @field_validator("gcp_project_id")
     @classmethod
@@ -568,6 +572,12 @@ class PluginConfig(BaseModel):
     gcp_engine_id: str | None = Field(
         default_factory=lambda: (
             os.environ.get("GCP_ENGINE_ID") or os.environ.get("GCP_DATA_STORE_ID")
+        )
+    )
+    gcp_enable_interact_sources: bool = Field(
+        default_factory=lambda: (
+            os.environ.get("GCP_ENABLE_INTERACT_SOURCES", "").strip().lower()
+            in ("1", "true", "yes", "on")
         )
     )
     notebooklm_profile: str | None = Field(

@@ -21,12 +21,17 @@ import asyncio
 import inspect
 import json
 import re
+from contextlib import suppress
 from typing import Any
 
+import httpx
+
 try:
+    from mcp.server.mcpserver import Context
     from mcp.server.mcpserver import MCPServer as FastMCP
 except ImportError:
-    from mcp.server.fastmcp import FastMCP  # type: ignore[no-redef]
+    from mcp.server.fastmcp import Context, FastMCP  # type: ignore[no-redef]
+from mcp.types import ToolAnnotations
 
 from agy_gemini_notebook.auth_store import (
     KEYRING_SERVICE_NAME,
@@ -88,16 +93,326 @@ mcp = FastMCP(
 SIDECAR_URI = "sidecar://gemini-notebook/notebook_context_panel/ui.html"
 MAX_CROSS_QUERY_NOTEBOOKS = 5
 CROSS_QUERY_CONCURRENCY = 3
+DEFAULT_SOURCE_TEXT_MAX_CHARS = 50_000
+DEFAULT_CHAT_MAX_CHARS = 50_000
+DEFAULT_RESEARCH_REPORT_MAX_CHARS = 50_000
+DEFAULT_SEARCH_SOURCES_MAX_CHARS = 30_000
 ENTERPRISE_ANSWER_SCOPE = "discovery_engine_app"
 ENTERPRISE_ANSWER_WARNING = (
     "This answer covers every source of the Discovery Engine app (`GCP_ENGINE_ID`), not only the "
     "requested notebook: Google's Enterprise answer endpoint takes no notebook ID. Tell the user, "
     "and do not cite the notebook as its source."
 )
+INTERACT_SOURCES_REMEDIATION = (
+    "Google Cloud v1alpha `notebooks:interactSources` requires `discoveryengine.notebooks.interactSources` "
+    "IAM permission and an End-User-Credential (EUC) side channel. Configure `GCP_ENGINE_ID` to use "
+    "`servingConfigs:answer`, unset `GCP_ENABLE_INTERACT_SOURCES`, or use Engine 2 (`rpc_bridge`)."
+)
 _EMAIL_RE = re.compile(r"[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+")
 _UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
+
+
+async def _emit_progress(
+    ctx: Context | None,
+    progress: float,
+    total: float | None = None,
+    message: str | None = None,
+) -> None:
+    """Emit an advisory MCP progress notification when a Context is injected."""
+    if ctx is None:
+        return
+    reporter = getattr(ctx, "report_progress", None)
+    if reporter is None:
+        return
+    with suppress(Exception):
+        params = list(inspect.signature(reporter).parameters.values())
+        accepts_message = len(params) >= 3 or any(
+            p.kind == inspect.Parameter.VAR_POSITIONAL
+            or (p.kind == inspect.Parameter.KEYWORD_ONLY and p.name == "message")
+            or p.kind == inspect.Parameter.VAR_KEYWORD
+            for p in params
+        )
+        if accepts_message:
+            outcome = reporter(progress, total, message)
+        else:
+            outcome = reporter(progress, total)
+        if asyncio.iscoroutine(outcome) or hasattr(outcome, "__await__"):
+            await outcome
+
+
+def _make_progress_callback(ctx: Context | None) -> Any:
+    """Return an async progress callback bound to `ctx`, or None when called without Context."""
+    if ctx is None:
+        return None
+
+    async def _callback(
+        progress: float,
+        total: float | None = None,
+        message: str | None = None,
+    ) -> None:
+        await _emit_progress(ctx, progress, total, message)
+
+    return _callback
+
+
+def _accepts_progress_callback(fn: Any) -> bool:
+    """Return True if `fn` accepts a `progress_callback` keyword argument."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    return "progress_callback" in sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+
+
+def _validate_max_chars(max_chars: int | None, default: int) -> int:
+    """Validate an optional output size ceiling in characters."""
+    if max_chars is None:
+        return default
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 1:
+        raise ValueError("`max_chars` must be a positive integer (>= 1).")
+    return max_chars
+
+
+def _validate_offset(offset: int) -> int:
+    """Validate a character pagination offset."""
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        raise ValueError("`offset` must be a non-negative integer (>= 0).")
+    return offset
+
+
+def _apply_source_text_limit(
+    res: dict[str, Any],
+    max_chars: int,
+    offset: int,
+) -> dict[str, Any]:
+    """Slice source full-text output and attach explicit pagination/truncation metadata."""
+    full_text = str(res.get("content") or "")
+    total_chars = len(full_text)
+    window = full_text[offset : offset + max_chars]
+    returned_chars = len(window)
+    truncated = (offset + returned_chars) < total_chars
+    res["content"] = window
+    res["char_count"] = total_chars
+    res["truncated"] = truncated
+    res["total_chars"] = total_chars
+    res["returned_chars"] = returned_chars
+    res["offset"] = offset
+    if truncated:
+        next_offset = offset + returned_chars
+        res["next_offset"] = next_offset
+        res["truncation_notice"] = (
+            f"Source text truncated ({returned_chars} of {total_chars} chars returned from offset "
+            f"{offset}). Call notebook_get_source_text with offset={next_offset} or increase "
+            "max_chars to read further."
+        )
+    return res
+
+
+def _apply_search_sources_limit(res: dict[str, Any], max_chars: int) -> dict[str, Any]:
+    """Cap combined search-match text within `max_chars` and attach truncation metadata."""
+    matches = list(res.get("matches") or [])
+    total_chars = sum(len(str(m.get("text", ""))) for m in matches if isinstance(m, dict))
+    if total_chars <= max_chars:
+        res["truncated"] = False
+        res["total_chars"] = total_chars
+        res["returned_chars"] = total_chars
+        return res
+
+    kept: list[dict[str, Any]] = []
+    remaining = max_chars
+    for item in matches:
+        if remaining <= 0:
+            break
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text", ""))
+        if len(text) <= remaining:
+            kept.append(dict(item))
+            remaining -= len(text)
+        else:
+            clipped = dict(item)
+            clipped["text"] = text[:remaining]
+            clipped["match_truncated"] = True
+            kept.append(clipped)
+            remaining = 0
+            break
+
+    returned_chars = max_chars - remaining
+    res["total_matches"] = len(matches)
+    res["count"] = len(kept)
+    res["matches"] = kept
+    res["truncated"] = True
+    res["total_chars"] = total_chars
+    res["returned_chars"] = returned_chars
+    res["truncation_notice"] = (
+        f"Search results truncated ({returned_chars} of {total_chars} chars across "
+        f"{len(kept)} of {len(matches)} matches). Narrow your query, reduce `limit`, "
+        "or increase `max_chars` to inspect more text."
+    )
+    return res
+
+
+def _apply_chat_history_limit(res: dict[str, Any], max_chars: int) -> dict[str, Any]:
+    """Cap chat history Q&A turn text within `max_chars` and attach truncation metadata."""
+    turns = list(res.get("turns") or [])
+    total_chars = sum(
+        len(str(t.get("question", ""))) + len(str(t.get("answer", "")))
+        for t in turns
+        if isinstance(t, dict)
+    )
+    res["total_turns"] = len(turns)
+    if total_chars <= max_chars:
+        res["returned_turns"] = len(turns)
+        res["truncated"] = False
+        res["total_chars"] = total_chars
+        res["returned_chars"] = total_chars
+        return res
+
+    kept: list[dict[str, Any]] = []
+    remaining = max_chars
+    for item in turns:
+        if remaining <= 0:
+            break
+        if not isinstance(item, dict):
+            continue
+        q_text = str(item.get("question", ""))
+        a_text = str(item.get("answer", ""))
+        turn_len = len(q_text) + len(a_text)
+        if turn_len <= remaining:
+            kept.append(dict(item))
+            remaining -= turn_len
+        else:
+            clipped = dict(item)
+            if len(q_text) >= remaining:
+                clipped["question"] = q_text[:remaining]
+                clipped["answer"] = ""
+            else:
+                clipped["question"] = q_text
+                clipped["answer"] = a_text[: remaining - len(q_text)]
+            clipped["turn_truncated"] = True
+            kept.append(clipped)
+            remaining = 0
+            break
+
+    returned_chars = max_chars - remaining
+    res["turns"] = kept
+    res["count"] = len(kept)
+    res["returned_turns"] = len(kept)
+    res["truncated"] = True
+    res["total_chars"] = total_chars
+    res["returned_chars"] = returned_chars
+    res["truncation_notice"] = (
+        f"Chat history truncated ({returned_chars} of {total_chars} chars across "
+        f"{len(kept)} of {len(turns)} turns). Use `notebook_chat(action='export', output_path=...)` "
+        "to write the full transcript to disk, or increase `max_chars`."
+    )
+    return res
+
+
+def _apply_chat_export_limit(res: dict[str, Any], max_chars: int) -> dict[str, Any]:
+    """Cap inline chat export Markdown while preserving untruncated disk exports."""
+    full_md = str(res.get("markdown") or "")
+    total_chars = len(full_md)
+    output_path = res.get("outputPath")
+    if output_path:
+        res["saved_chars"] = total_chars
+        res["file_truncated"] = False
+
+    if total_chars > max_chars:
+        preview = full_md[:max_chars]
+        res["markdown"] = preview
+        res["truncated"] = True
+        res["total_chars"] = total_chars
+        res["returned_chars"] = len(preview)
+        if output_path:
+            res["truncation_notice"] = (
+                f"Inline Markdown preview truncated ({len(preview)} of {total_chars} chars); "
+                f"the complete untruncated transcript ({total_chars} chars) was written to "
+                f"{output_path}."
+            )
+        else:
+            res["truncation_notice"] = (
+                f"Chat Markdown export truncated ({len(preview)} of {total_chars} chars). "
+                "Provide `output_path` to save the full untruncated transcript to the workspace, "
+                "or increase `max_chars`."
+            )
+    else:
+        res["truncated"] = False
+        res["total_chars"] = total_chars
+        res["returned_chars"] = total_chars
+    return res
+
+
+def _apply_research_limit(res: dict[str, Any], max_chars: int) -> dict[str, Any]:
+    """Cap research summary, report, and per-source report markdown within `max_chars`."""
+    if res.get("status") in ("in_progress", "cancelled"):
+        return res
+    if "report" not in res and "summary" not in res:
+        return res
+
+    summary = str(res.get("summary") or "")
+    report = str(res.get("report") or "")
+    raw_sources = list(res.get("sources") or [])
+    source_md_total = sum(
+        len(str(s.get("report_markdown") or ""))
+        for s in raw_sources
+        if isinstance(s, dict) and s.get("report_markdown") is not None
+    )
+    total_chars = len(summary) + len(report) + source_md_total
+    if total_chars <= max_chars:
+        res["truncated"] = False
+        res["total_chars"] = total_chars
+        res["returned_chars"] = total_chars
+        return res
+
+    remaining = max_chars
+    if len(summary) <= remaining:
+        new_summary = summary
+        remaining -= len(summary)
+    else:
+        new_summary = summary[:remaining]
+        remaining = 0
+
+    if len(report) <= remaining:
+        new_report = report
+        remaining -= len(report)
+    else:
+        new_report = report[:remaining]
+        remaining = 0
+
+    new_sources: list[Any] = []
+    for item in raw_sources:
+        if isinstance(item, dict) and item.get("report_markdown") is not None:
+            copied = dict(item)
+            md_text = str(copied.get("report_markdown") or "")
+            if len(md_text) <= remaining:
+                copied["report_markdown"] = md_text
+                remaining -= len(md_text)
+            else:
+                copied["report_markdown"] = md_text[:remaining]
+                remaining = 0
+            new_sources.append(copied)
+        else:
+            new_sources.append(item)
+
+    returned_chars = max_chars - remaining
+    res["summary"] = new_summary
+    res["report"] = new_report
+    if raw_sources:
+        res["sources"] = new_sources
+    res["truncated"] = True
+    res["total_chars"] = total_chars
+    res["returned_chars"] = returned_chars
+    res["truncation_notice"] = (
+        f"Research output truncated ({returned_chars} of {total_chars} chars returned). "
+        "Increase `max_chars` or query the imported notebook sources via `notebook_query` "
+        "for full detail."
+    )
+    return res
 
 
 class _TargetResolutionRefusal(RuntimeError):
@@ -444,7 +759,15 @@ async def _resolve_notebook_target_async(
 # =============================================================================
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Check Notebook Workspace & Auth Status",
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=False,
+    )
+)
 async def notebook_status(workspace_dir: str | None = None) -> dict[str, Any]:
     """Check workspace Gemini Notebook binding and authentication status across all three engines."""
     info = describe_environment(workspace_dir)
@@ -490,7 +813,15 @@ async def notebook_status(workspace_dir: str | None = None) -> dict[str, Any]:
     return info
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Authenticate Gemini Notebook Engines",
+        readOnlyHint=False,
+        destructiveHint=False,
+        idempotentHint=False,
+        openWorldHint=True,
+    )
+)
 async def notebook_login(
     browser_cookies: str | None = "auto",
     account: str | None = None,
@@ -537,7 +868,15 @@ async def notebook_login(
     return await bridge.login(**sig_kwargs)
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Attach Notebook to Workspace",
+        readOnlyHint=False,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=False,
+    )
+)
 async def notebook_attach(
     notebook_id: str,
     title: str | None = None,
@@ -596,7 +935,15 @@ async def notebook_attach(
     return response
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Invoke Gemini Notebook",
+        readOnlyHint=False,
+        destructiveHint=False,
+        idempotentHint=False,
+        openWorldHint=True,
+    )
+)
 async def notebook_invoke(
     target: str | None = None,
     question: str | None = None,
@@ -665,7 +1012,15 @@ async def notebook_invoke(
 # =============================================================================
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="List Gemini Notebooks",
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=True,
+    )
+)
 async def notebook_list(
     page_size: int = 25,
     query: str | None = None,
@@ -682,7 +1037,15 @@ async def notebook_list(
     )
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Get Gemini Notebook Details & Sources",
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=True,
+    )
+)
 async def notebook_get(
     notebook_id: str | None = None,
     engine: str = "auto",
@@ -717,7 +1080,15 @@ async def notebook_get(
         return _auth_error_response(exc, selected_engine)
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Create Gemini Notebook",
+        readOnlyHint=False,
+        destructiveHint=False,
+        idempotentHint=False,
+        openWorldHint=True,
+    )
+)
 async def notebook_create(
     title: str,
     attach_to_workspace: bool = True,
@@ -781,7 +1152,15 @@ async def notebook_create(
     return created
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Delete Gemini Notebooks",
+        readOnlyHint=False,
+        destructiveHint=True,
+        idempotentHint=False,
+        openWorldHint=True,
+    )
+)
 async def notebook_delete(
     notebook_ids: list[str],
     confirm: bool = False,
@@ -851,7 +1230,15 @@ async def notebook_delete(
     return out
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Rename Gemini Notebook",
+        readOnlyHint=False,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=True,
+    )
+)
 async def notebook_rename(
     new_title: str,
     notebook_id: str | None = None,
@@ -888,7 +1275,15 @@ async def notebook_rename(
     return res
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Share Gemini Notebook",
+        readOnlyHint=False,
+        destructiveHint=True,
+        idempotentHint=True,
+        openWorldHint=True,
+    )
+)
 async def notebook_share(
     email: str | None = None,
     role: str = "PROJECT_ROLE_READER",
@@ -979,7 +1374,15 @@ async def notebook_share(
 # =============================================================================
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Sync Workspace Files to Notebook",
+        readOnlyHint=False,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=True,
+    )
+)
 async def notebook_sync_files(
     file_paths: list[str],
     notebook_id: str | None = None,
@@ -987,6 +1390,7 @@ async def notebook_sync_files(
     engine: str = "auto",
     workspace_dir: str | None = None,
     force: bool = False,
+    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Upload project files (.md, .pdf, .txt, .docx, .pptx, .xlsx, audio, images) to a Gemini Notebook.
 
@@ -1013,8 +1417,19 @@ async def notebook_sync_files(
     nb_entries = dict(ledger.get(target_id, {}))
     results: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
+    total_files = len(validated_paths)
+    if total_files > 0:
+        await _emit_progress(
+            ctx,
+            0.0,
+            float(total_files),
+            f"Starting sync of {total_files} file(s)",
+        )
     try:
-        for fpath, validated_path in zip(file_paths, validated_paths, strict=True):
+        for idx, (fpath, validated_path) in enumerate(
+            zip(file_paths, validated_paths, strict=True),
+            start=1,
+        ):
             rel_key = validated_path.relative_to(ws_root).as_posix()
             digest = compute_file_sha256(validated_path)
             prev = nb_entries.get(rel_key)
@@ -1026,6 +1441,12 @@ async def notebook_sync_files(
                         "reason": "unchanged_fingerprint",
                         "source_id": prev.get("source_id"),
                     }
+                )
+                await _emit_progress(
+                    ctx,
+                    float(idx),
+                    float(total_files),
+                    f"Skipped unchanged {validated_path.name} ({idx}/{total_files})",
                 )
                 continue
 
@@ -1060,6 +1481,12 @@ async def notebook_sync_files(
             ledger[target_id] = nb_entries
             save_sync_ledger(ledger, ws_root)
             results.append({"file": fpath, "sha256": digest, "result": res})
+            await _emit_progress(
+                ctx,
+                float(idx),
+                float(total_files),
+                f"Uploaded {validated_path.name} ({idx}/{total_files})",
+            )
     except GoogleNotebookV1Error as exc:
         return _v1_error_response(exc, notebook_id=target_id, workspace_dir=workspace_dir)
     except NotebookNotFoundError as exc:
@@ -1078,7 +1505,15 @@ async def notebook_sync_files(
     }
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Add Source to Notebook",
+        readOnlyHint=False,
+        destructiveHint=False,
+        idempotentHint=False,
+        openWorldHint=True,
+    )
+)
 async def notebook_add_source(
     source_type: str,
     value: str,
@@ -1178,7 +1613,15 @@ async def notebook_add_source(
         return _auth_error_response(exc, "rpc_bridge")
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Delete Notebook Sources",
+        readOnlyHint=False,
+        destructiveHint=True,
+        idempotentHint=False,
+        openWorldHint=True,
+    )
+)
 async def notebook_delete_sources(
     source_ids: list[str],
     notebook_id: str | None = None,
@@ -1240,15 +1683,25 @@ async def notebook_delete_sources(
         return _auth_error_response(exc, selected_engine)
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Search Gemini Notebook Passages",
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=True,
+    )
+)
 async def notebook_search_sources(
     query: str,
     notebook_id: str | None = None,
     source_ids: list[str] | None = None,
     limit: int = 10,
+    max_chars: int | None = None,
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
     """Search indexed passages across a Gemini Notebook's sources and return ranked chunks."""
+    char_limit = _validate_max_chars(max_chars, DEFAULT_SEARCH_SOURCES_MAX_CHARS)
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
     if source_ids is not None and len(source_ids) == 0:
         return _no_active_sources_response(target_id)
@@ -1276,21 +1729,33 @@ async def notebook_search_sources(
             limit=limit,
         )
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
-        return res
+        return _apply_search_sources_limit(res, char_limit)
     except NotebookNotFoundError as exc:
         return _notebook_not_found_response(exc, target_id, "rpc_bridge", workspace_dir)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, "rpc_bridge")
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Get Source Full Text",
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=True,
+    )
+)
 async def notebook_get_source_text(
     source_id: str,
     notebook_id: str | None = None,
     include_guide: bool = False,
+    max_chars: int | None = None,
+    offset: int = 0,
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Fetch the full indexed text (and optional AI summary/keywords guide) of a specific source."""
+    """Fetch indexed text (and optional AI summary/keywords guide) of a source with pagination."""
+    char_limit = _validate_max_chars(max_chars, DEFAULT_SOURCE_TEXT_MAX_CHARS)
+    start_offset = _validate_offset(offset)
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
     selected_engine, bundle = resolve_engine_for_capability(
         OperationCapability.GET_SOURCE_TEXT,
@@ -1307,7 +1772,7 @@ async def notebook_get_source_text(
             include_guide=include_guide,
         )
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
-        return res
+        return _apply_source_text_limit(res, char_limit, start_offset)
     except NotebookNotFoundError as exc:
         return _notebook_not_found_response(exc, target_id, "rpc_bridge", workspace_dir)
     except NotebookAuthRequiredError as exc:
@@ -1339,6 +1804,53 @@ async def _query_enterprise_app(
     return res
 
 
+async def _query_enterprise_interact_sources(
+    bundle: EngineBundle,
+    target_id: str,
+    question: str,
+    source_ids: list[str] | None,
+    conversation_id: str | None,
+    save_as_note: bool,
+    workspace_dir: str | None = None,
+) -> dict[str, Any]:
+    """Query notebook sources via opt-in Enterprise v1alpha `notebooks:interactSources`."""
+    try:
+        res = await bundle.enterprise.interact_sources(
+            notebook_id=target_id,
+            question=question,
+            source_ids=source_ids,
+        )
+    except NotebookNotFoundError as exc:
+        return _notebook_not_found_response(exc, target_id, "gcp_enterprise_rest", workspace_dir)
+    except httpx.HTTPStatusError as exc:
+        if bundle.enterprise.engine_id:
+            fallback = await _query_enterprise_app(
+                bundle,
+                target_id,
+                question,
+                source_ids,
+                conversation_id,
+                save_as_note,
+            )
+            fallback["interact_sources_error"] = str(exc)
+            return fallback
+        return {
+            "status": "official_api_error",
+            "http_status": exc.response.status_code,
+            "engine": "gcp_enterprise_rest",
+            "compliance_status": "official_google_cloud_api",
+            "error": str(exc),
+            "remediation": INTERACT_SOURCES_REMEDIATION,
+            "sidecar_link": SIDECAR_URI,
+        }
+
+    res.setdefault("compliance_status", "official_google_cloud_api")
+    requested = {"conversation_id": conversation_id, "save_as_note": save_as_note}
+    if ignored := [name for name, value in requested.items() if value]:
+        res["ignored_parameters"] = ignored
+    return res
+
+
 async def _execute_single_notebook_query(
     bundle: EngineBundle,
     selected_engine: str,
@@ -1352,8 +1864,14 @@ async def _execute_single_notebook_query(
 ) -> dict[str, Any]:
     """Execute a grounded query against a single resolved notebook using `bundle`."""
     enterprise_args = (bundle, target_id, question, source_ids, conversation_id, save_as_note)
-    if selected_engine == "gcp_enterprise_rest" and bundle.enterprise.engine_id:
-        return await _query_enterprise_app(*enterprise_args)
+    if selected_engine == "gcp_enterprise_rest":
+        if bundle.enterprise.enable_interact_sources:
+            return await _query_enterprise_interact_sources(
+                *enterprise_args,
+                workspace_dir=workspace_dir,
+            )
+        if bundle.enterprise.engine_id:
+            return await _query_enterprise_app(*enterprise_args)
 
     try:
         res = await bundle.rpc.query_notebook(
@@ -1367,21 +1885,36 @@ async def _execute_single_notebook_query(
     except NotebookNotFoundError as exc:
         return _notebook_not_found_response(exc, target_id, selected_engine, workspace_dir)
     except NotebookAuthRequiredError as exc:
+        if bundle.enterprise.project_number and bundle.enterprise.enable_interact_sources:
+            return await _query_enterprise_interact_sources(
+                *enterprise_args,
+                workspace_dir=workspace_dir,
+            )
         if bundle.enterprise.project_number and bundle.enterprise.engine_id:
             return await _query_enterprise_app(*enterprise_args)
         return _auth_error_response(exc, "rpc_bridge")
 
-    if (
-        res.get("status") == "rpc_unavailable"
-        and bundle.enterprise.project_number
-        and bundle.enterprise.engine_id
-    ):
-        return await _query_enterprise_app(*enterprise_args)
+    if res.get("status") == "rpc_unavailable" and bundle.enterprise.project_number:
+        if bundle.enterprise.enable_interact_sources:
+            return await _query_enterprise_interact_sources(
+                *enterprise_args,
+                workspace_dir=workspace_dir,
+            )
+        if bundle.enterprise.engine_id:
+            return await _query_enterprise_app(*enterprise_args)
     res.setdefault("compliance_status", "unofficial_rpc_grey_area")
     return res
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Query Gemini Notebook",
+        readOnlyHint=False,
+        destructiveHint=False,
+        idempotentHint=False,
+        openWorldHint=True,
+    )
+)
 async def notebook_query(
     question: str,
     notebook_id: str | None = None,
@@ -1549,7 +2082,15 @@ async def notebook_query(
 # =============================================================================
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Run Autonomous Notebook Research",
+        readOnlyHint=False,
+        destructiveHint=False,
+        idempotentHint=False,
+        openWorldHint=True,
+    )
+)
 async def notebook_research(
     query: str,
     mode: str = "fast",
@@ -1559,9 +2100,11 @@ async def notebook_research(
     cited_only: bool = False,
     timeout: float = 600.0,
     allow_duplicate: bool = False,
+    max_chars: int | None = None,
     notebook_id: str | None = None,
     create_notebook_title: str | None = None,
     workspace_dir: str | None = None,
+    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Launch a Fast Research, Deep Research, or Source Discovery session on a Gemini Notebook.
 
@@ -1574,6 +2117,7 @@ async def notebook_research(
     - When `wait=True` and `import_sources=True`, discovered sources are automatically imported
       into the notebook so you can immediately query or generate artifacts from them.
     """
+    char_limit = _validate_max_chars(max_chars, DEFAULT_RESEARCH_REPORT_MAX_CHARS)
     selected_engine, bundle = resolve_engine_for_capability(
         OperationCapability.RESEARCH,
         engine="auto",
@@ -1584,6 +2128,13 @@ async def notebook_research(
 
     created_notebook: dict[str, Any] | None = None
     if create_notebook_title:
+        if wait:
+            await _emit_progress(
+                ctx,
+                5.0,
+                100.0,
+                f"Creating notebook {create_notebook_title!r}...",
+            )
         created_notebook = await notebook_create(
             title=create_notebook_title,
             attach_to_workspace=True,
@@ -1600,17 +2151,21 @@ async def notebook_research(
         target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
 
     try:
-        res = await bundle.rpc.run_research(
-            notebook_id=target_id,
-            query=query,
-            mode=mode,
-            source=source,
-            wait=wait,
-            import_sources=import_sources,
-            cited_only=cited_only,
-            timeout=timeout,
-            allow_duplicate=allow_duplicate,
-        )
+        research_kwargs: dict[str, Any] = {
+            "notebook_id": target_id,
+            "query": query,
+            "mode": mode,
+            "source": source,
+            "wait": wait,
+            "import_sources": import_sources,
+            "cited_only": cited_only,
+            "timeout": timeout,
+            "allow_duplicate": allow_duplicate,
+        }
+        progress_cb = _make_progress_callback(ctx)
+        if progress_cb is not None and _accepts_progress_callback(bundle.rpc.run_research):
+            research_kwargs["progress_callback"] = progress_cb
+        res = await bundle.rpc.run_research(**research_kwargs)
     except NotebookNotFoundError as exc:
         return _notebook_not_found_response(exc, target_id, "rpc_bridge", workspace_dir)
     except NotebookAuthRequiredError as exc:
@@ -1619,10 +2174,18 @@ async def notebook_research(
     if created_notebook:
         res["created_notebook"] = created_notebook
     res.setdefault("compliance_status", "unofficial_rpc_grey_area")
-    return res
+    return _apply_research_limit(res, char_limit)
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Check or Import Research Status",
+        readOnlyHint=False,
+        destructiveHint=False,
+        idempotentHint=False,
+        openWorldHint=True,
+    )
+)
 async def notebook_research_status(
     task_id: str | None = None,
     report_id: str | None = None,
@@ -1633,10 +2196,13 @@ async def notebook_research_status(
     timeout: float = 600.0,
     allow_duplicate: bool = False,
     cancel: bool = False,
+    max_chars: int | None = None,
     notebook_id: str | None = None,
     workspace_dir: str | None = None,
+    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Check status, wait for completion, import sources from, or cancel a Fast/Deep Research run."""
+    char_limit = _validate_max_chars(max_chars, DEFAULT_RESEARCH_REPORT_MAX_CHARS)
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
     selected_engine, bundle = resolve_engine_for_capability(
         OperationCapability.RESEARCH,
@@ -1655,17 +2221,21 @@ async def notebook_research_status(
             res.setdefault("compliance_status", "unofficial_rpc_grey_area")
             return res
 
-        res = await bundle.rpc.poll_research(
-            notebook_id=target_id,
-            task_id=effective_task_id,
-            wait=wait,
-            timeout=timeout,
-            import_sources=import_sources,
-            cited_only=cited_only,
-            allow_duplicate=allow_duplicate,
-        )
+        poll_kwargs: dict[str, Any] = {
+            "notebook_id": target_id,
+            "task_id": effective_task_id,
+            "wait": wait,
+            "timeout": timeout,
+            "import_sources": import_sources,
+            "cited_only": cited_only,
+            "allow_duplicate": allow_duplicate,
+        }
+        progress_cb = _make_progress_callback(ctx)
+        if progress_cb is not None and _accepts_progress_callback(bundle.rpc.poll_research):
+            poll_kwargs["progress_callback"] = progress_cb
+        res = await bundle.rpc.poll_research(**poll_kwargs)
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
-        return res
+        return _apply_research_limit(res, char_limit)
     except NotebookNotFoundError as exc:
         return _notebook_not_found_response(exc, target_id, "rpc_bridge", workspace_dir)
     except NotebookAuthRequiredError as exc:
@@ -1677,7 +2247,15 @@ async def notebook_research_status(
 # =============================================================================
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Create Audio Overview",
+        readOnlyHint=False,
+        destructiveHint=False,
+        idempotentHint=False,
+        openWorldHint=True,
+    )
+)
 async def notebook_create_audio(
     episode_focus: str = "",
     language_code: str = "en",
@@ -1688,6 +2266,7 @@ async def notebook_create_audio(
     notebook_id: str | None = None,
     engine: str = "auto",
     workspace_dir: str | None = None,
+    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Generate an Audio Overview podcast on the notebook via GCP v1alpha REST or RPC bridge."""
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
@@ -1701,25 +2280,33 @@ async def notebook_create_audio(
 
     try:
         if selected_engine == "gcp_enterprise_rest":
+            if wait:
+                await _emit_progress(ctx, 10.0, 100.0, "Submitting Enterprise Audio Overview...")
             res = await bundle.enterprise.create_audio_overview(
                 notebook_id=target_id,
                 episode_focus=episode_focus,
                 language_code=language_code,
                 source_ids=source_ids,
             )
+            if wait:
+                await _emit_progress(ctx, 100.0, 100.0, "Audio Overview submitted.")
             res.setdefault("engine", "gcp_enterprise_rest")
             res.setdefault("compliance_status", "official_google_cloud_api")
             return res
 
-        res = await bundle.rpc.create_audio_overview(
-            notebook_id=target_id,
-            episode_focus=episode_focus,
-            language_code=language_code,
-            source_ids=source_ids,
-            audio_format=audio_format,
-            audio_length=audio_length,
-            wait=wait,
-        )
+        audio_kwargs: dict[str, Any] = {
+            "notebook_id": target_id,
+            "episode_focus": episode_focus,
+            "language_code": language_code,
+            "source_ids": source_ids,
+            "audio_format": audio_format,
+            "audio_length": audio_length,
+            "wait": wait,
+        }
+        progress_cb = _make_progress_callback(ctx)
+        if progress_cb is not None and _accepts_progress_callback(bundle.rpc.create_audio_overview):
+            audio_kwargs["progress_callback"] = progress_cb
+        res = await bundle.rpc.create_audio_overview(**audio_kwargs)
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
         return res
     except NotebookNotFoundError as exc:
@@ -1728,7 +2315,15 @@ async def notebook_create_audio(
         return _auth_error_response(exc, selected_engine)
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Generate Studio Artifact",
+        readOnlyHint=False,
+        destructiveHint=False,
+        idempotentHint=False,
+        openWorldHint=True,
+    )
+)
 async def notebook_generate_artifact(
     artifact_type: str,
     instructions: str = "",
@@ -1740,6 +2335,7 @@ async def notebook_generate_artifact(
     options: dict[str, Any] | None = None,
     notebook_id: str | None = None,
     workspace_dir: str | None = None,
+    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Generate a NotebookLM Studio Artifact (`report`, `study_guide`, `briefing_doc`, `blog_post`, `mind_map`, `quiz`, `flashcards`, `slide_deck`, `data_table`, `infographic`, `video`, `audio`)."""
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
@@ -1764,6 +2360,9 @@ async def notebook_generate_artifact(
         }
         if options is not None:
             gen_kwargs["options"] = options
+        progress_cb = _make_progress_callback(ctx)
+        if progress_cb is not None and _accepts_progress_callback(bundle.rpc.generate_artifact):
+            gen_kwargs["progress_callback"] = progress_cb
         res = await bundle.rpc.generate_artifact(**gen_kwargs)
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
         return res
@@ -1773,7 +2372,15 @@ async def notebook_generate_artifact(
         return _auth_error_response(exc, "rpc_bridge")
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Manage Studio Artifacts",
+        readOnlyHint=False,
+        destructiveHint=True,
+        idempotentHint=False,
+        openWorldHint=True,
+    )
+)
 async def notebook_artifacts(
     action: str = "list",
     artifact_type: str | None = None,
@@ -1789,6 +2396,7 @@ async def notebook_artifacts(
     confirm: bool = False,
     notebook_id: str | None = None,
     workspace_dir: str | None = None,
+    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Manage Studio artifacts: `list`, `download` into workspace, `export` to Docs/Sheets, `revise_slide`, or `delete`.
 
@@ -1830,15 +2438,19 @@ async def notebook_artifacts(
                 raise ValueError("`artifact_type` is required when `action == 'download'`.")
             if not output_path or not output_path.strip():
                 raise ValueError("`output_path` is required when `action == 'download'`.")
-            res = await bundle.rpc.download_artifact(
-                notebook_id=target_id,
-                artifact_type=artifact_type,
-                output_path=output_path,
-                artifact_id=artifact_id,
-                output_format=output_format,
-                workspace_dir=workspace_dir,
-                overwrite=confirm,
-            )
+            dl_kwargs: dict[str, Any] = {
+                "notebook_id": target_id,
+                "artifact_type": artifact_type,
+                "output_path": output_path,
+                "artifact_id": artifact_id,
+                "output_format": output_format,
+                "workspace_dir": workspace_dir,
+                "overwrite": confirm,
+            }
+            progress_cb = _make_progress_callback(ctx)
+            if progress_cb is not None and _accepts_progress_callback(bundle.rpc.download_artifact):
+                dl_kwargs["progress_callback"] = progress_cb
+            res = await bundle.rpc.download_artifact(**dl_kwargs)
         elif act == "export":
             if not artifact_id or not artifact_id.strip():
                 raise ValueError("`artifact_id` is required when `action == 'export'`.")
@@ -1855,14 +2467,18 @@ async def notebook_artifacts(
                 raise ValueError("`slide_index` (0-based) is required when `action == 'revise_slide'`.")
             if not prompt or not prompt.strip():
                 raise ValueError("`prompt` is required when `action == 'revise_slide'`.")
-            res = await bundle.rpc.revise_slide(
-                notebook_id=target_id,
-                artifact_id=artifact_id,
-                slide_index=slide_index,
-                prompt=prompt,
-                wait=wait,
-                timeout=timeout,
-            )
+            rev_kwargs: dict[str, Any] = {
+                "notebook_id": target_id,
+                "artifact_id": artifact_id,
+                "slide_index": slide_index,
+                "prompt": prompt,
+                "wait": wait,
+                "timeout": timeout,
+            }
+            progress_cb = _make_progress_callback(ctx)
+            if progress_cb is not None and _accepts_progress_callback(bundle.rpc.revise_slide):
+                rev_kwargs["progress_callback"] = progress_cb
+            res = await bundle.rpc.revise_slide(**rev_kwargs)
         else:
             if not artifact_id or not artifact_id.strip():
                 raise ValueError("`artifact_id` is required when `action == 'delete'`.")
@@ -1897,7 +2513,15 @@ async def notebook_artifacts(
         return _auth_error_response(exc, "rpc_bridge")
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Manage Notebook Notes",
+        readOnlyHint=False,
+        destructiveHint=True,
+        idempotentHint=False,
+        openWorldHint=True,
+    )
+)
 async def notebook_notes(
     action: str = "list",
     title: str = "Agent Note",
@@ -1946,13 +2570,22 @@ async def notebook_notes(
         return _auth_error_response(exc, "rpc_bridge")
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Manage Notebook Chat & Transcripts",
+        readOnlyHint=False,
+        destructiveHint=True,
+        idempotentHint=False,
+        openWorldHint=True,
+    )
+)
 async def notebook_chat(
     action: str = "settings",
     goal: str | None = None,
     response_length: str | None = None,
     custom_prompt: str | None = None,
     limit: int = 100,
+    max_chars: int | None = None,
     conversation_id: str | None = None,
     output_path: str | None = None,
     title: str | None = None,
@@ -1984,6 +2617,10 @@ async def notebook_chat(
             "'settings', 'configure', 'history', 'export', 'delete_conversation'."
         )
 
+    char_limit: int | None = None
+    if act in ("history", "export"):
+        char_limit = _validate_max_chars(max_chars, DEFAULT_CHAT_MAX_CHARS)
+
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
     selected_engine, bundle = resolve_engine_for_capability(
         OperationCapability.MANAGE_CHAT,
@@ -2009,6 +2646,8 @@ async def notebook_chat(
                 limit=limit,
                 conversation_id=conversation_id,
             )
+            assert char_limit is not None
+            res = _apply_chat_history_limit(res, char_limit)
         elif act == "export":
             res = await bundle.rpc.export_chat_markdown(
                 notebook_id=target_id,
@@ -2019,6 +2658,8 @@ async def notebook_chat(
                 workspace_dir=workspace_dir,
                 overwrite=confirm,
             )
+            assert char_limit is not None
+            res = _apply_chat_export_limit(res, char_limit)
         else:
             if not conversation_id or not conversation_id.strip():
                 raise ValueError(
@@ -2055,12 +2696,21 @@ async def notebook_chat(
         return _auth_error_response(exc, "rpc_bridge")
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Sync Google Drive Sources",
+        readOnlyHint=False,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=True,
+    )
+)
 async def notebook_sync_drive(
     apply: bool = False,
     source_ids: list[str] | None = None,
     notebook_id: str | None = None,
     workspace_dir: str | None = None,
+    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Check Google Drive source freshness (`apply=False` preview) and optionally refresh stale sources (`apply=True`)."""
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
@@ -2075,11 +2725,15 @@ async def notebook_sync_drive(
         return blocked
 
     try:
-        res = await bundle.rpc.sync_drive_sources(
-            notebook_id=target_id,
-            source_ids=source_ids,
-            apply=apply,
-        )
+        drive_kwargs: dict[str, Any] = {
+            "notebook_id": target_id,
+            "source_ids": source_ids,
+            "apply": apply,
+        }
+        progress_cb = _make_progress_callback(ctx)
+        if progress_cb is not None and _accepts_progress_callback(bundle.rpc.sync_drive_sources):
+            drive_kwargs["progress_callback"] = progress_cb
+        res = await bundle.rpc.sync_drive_sources(**drive_kwargs)
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
         return res
     except NotebookNotFoundError as exc:

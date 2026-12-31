@@ -848,6 +848,12 @@ async def test_mcp_stdio_server_handshake() -> None:
         assert len(tools.tools) == 24
         tool_names = {t.name for t in tools.tools}
         assert {"notebook_artifacts", "notebook_chat", "notebook_sync_drive"}.issubset(tool_names)
+        for tool in tools.tools:
+            assert tool.annotations is not None, f"Missing annotations on {tool.name}"
+            schema = getattr(tool, "input_schema", None) or getattr(tool, "inputSchema", {})
+            assert "ctx" not in schema.get("properties", {}), (
+                f"Context parameter leaked into schema for {tool.name}"
+            )
 
         prompts = await session.list_prompts()
         assert len(prompts.prompts) == 2

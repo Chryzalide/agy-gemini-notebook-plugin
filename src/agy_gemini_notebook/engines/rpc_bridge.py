@@ -20,10 +20,27 @@ import shutil
 import sys
 import tempfile
 import webbrowser
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
+
+ProgressCallback = Callable[[float, float | None, str | None], Any]
+
+
+async def _notify_progress(
+    callback: ProgressCallback | None,
+    progress: float,
+    total: float | None = None,
+    message: str | None = None,
+) -> None:
+    """Invoke an optional progress callback without failing the underlying operation."""
+    if callback is None:
+        return
+    with suppress(Exception):
+        outcome = callback(progress, total, message)
+        if asyncio.iscoroutine(outcome) or hasattr(outcome, "__await__"):
+            await outcome
 
 from agy_gemini_notebook.auth_store import (
     KEYRING_SERVICE_NAME,
@@ -1316,6 +1333,7 @@ class NotebookRpcBridge:
         cited_only: bool = False,
         timeout: float = 600.0,
         allow_duplicate: bool = False,
+        progress_callback: ProgressCallback | None = None,
     ) -> dict[str, Any]:
         """Launch a Fast Research, Deep Research, or synchronous Source Discovery session.
 
@@ -1344,17 +1362,38 @@ class NotebookRpcBridge:
 
         async with self._open_client() as client:
             if mode_norm in ("discover", "default", "raw", "curious", "curious_raw"):
+                if wait:
+                    await _notify_progress(
+                        progress_callback,
+                        15.0,
+                        100.0,
+                        f"Starting {mode_norm} research...",
+                    )
                 disc_mode = "default" if mode_norm == "discover" else mode_norm
                 task = await client.research.discover(notebook_id, query, mode=disc_mode)
                 serialized = _serialize_research_task(task)
                 imported: list[dict[str, Any]] = []
                 if import_sources and getattr(task, "sources", None):
+                    if wait:
+                        await _notify_progress(
+                            progress_callback,
+                            80.0,
+                            100.0,
+                            "Importing discovered sources...",
+                        )
                     imported = await self._import_task_sources(
                         client,
                         notebook_id,
                         task,
                         cited_only=cited_only,
                         allow_duplicate=allow_duplicate,
+                    )
+                if wait:
+                    await _notify_progress(
+                        progress_callback,
+                        100.0,
+                        100.0,
+                        "Research completed.",
                     )
                 return {
                     **serialized,
@@ -1366,6 +1405,13 @@ class NotebookRpcBridge:
                     "engine": "rpc_bridge",
                 }
 
+            if wait:
+                await _notify_progress(
+                    progress_callback,
+                    15.0,
+                    100.0,
+                    f"Starting {mode_norm} research...",
+                )
             started = await client.research.start(
                 notebook_id,
                 query,
@@ -1394,6 +1440,12 @@ class NotebookRpcBridge:
                     "engine": "rpc_bridge",
                 }
 
+            await _notify_progress(
+                progress_callback,
+                40.0,
+                100.0,
+                f"Waiting for {mode_norm} research completion...",
+            )
             task = await client.research.wait_for_completion(
                 notebook_id,
                 poll_task_id,
@@ -1408,6 +1460,12 @@ class NotebookRpcBridge:
                 serialized["poll_task_id"] = poll_task_id
             imported = []
             if import_sources and getattr(task, "sources", None):
+                await _notify_progress(
+                    progress_callback,
+                    80.0,
+                    100.0,
+                    "Importing discovered sources...",
+                )
                 imported = await self._import_task_sources(
                     client,
                     notebook_id,
@@ -1416,6 +1474,12 @@ class NotebookRpcBridge:
                     allow_duplicate=allow_duplicate,
                     fallback_task_id=poll_task_id,
                 )
+            await _notify_progress(
+                progress_callback,
+                100.0,
+                100.0,
+                "Research completed.",
+            )
             return {
                 **serialized,
                 "notebook_id": notebook_id,
@@ -1435,10 +1499,17 @@ class NotebookRpcBridge:
         import_sources: bool = False,
         cited_only: bool = False,
         allow_duplicate: bool = False,
+        progress_callback: ProgressCallback | None = None,
     ) -> dict[str, Any]:
         """Poll or wait for an ongoing research task and optionally import its discovered sources."""
         async with self._open_client() as client:
             if wait:
+                await _notify_progress(
+                    progress_callback,
+                    10.0,
+                    100.0,
+                    "Waiting for research task completion...",
+                )
                 task = await client.research.wait_for_completion(
                     notebook_id,
                     task_id,
@@ -1450,6 +1521,13 @@ class NotebookRpcBridge:
             serialized = _serialize_research_task(task)
             imported: list[dict[str, Any]] = []
             if import_sources and getattr(task, "sources", None):
+                if wait:
+                    await _notify_progress(
+                        progress_callback,
+                        75.0,
+                        100.0,
+                        "Importing discovered sources...",
+                    )
                 imported = await self._import_task_sources(
                     client,
                     notebook_id,
@@ -1457,6 +1535,13 @@ class NotebookRpcBridge:
                     cited_only=cited_only,
                     allow_duplicate=allow_duplicate,
                     fallback_task_id=task_id or "",
+                )
+            if wait:
+                await _notify_progress(
+                    progress_callback,
+                    100.0,
+                    100.0,
+                    "Research status poll completed.",
                 )
             return {
                 **serialized,
@@ -1495,6 +1580,7 @@ class NotebookRpcBridge:
         audio_length: str | None = None,
         wait: bool = False,
         timeout: float = 600.0,
+        progress_callback: ProgressCallback | None = None,
     ) -> dict[str, Any]:
         """Generate an Audio Overview podcast via `client.artifacts.generate_audio`."""
         async with self._open_client() as client:
@@ -1527,13 +1613,33 @@ class NotebookRpcBridge:
                 if audio_length.lower() in len_map:
                     kwargs["audio_length"] = len_map[audio_length.lower()]
 
+            if wait:
+                await _notify_progress(
+                    progress_callback,
+                    10.0,
+                    100.0,
+                    "Starting Audio Overview generation...",
+                )
             status = await client.artifacts.generate_audio(notebook_id, **kwargs)
             task_id = getattr(status, "task_id", "")
             if wait and task_id:
+                await _notify_progress(
+                    progress_callback,
+                    40.0,
+                    100.0,
+                    "Waiting for Audio Overview completion...",
+                )
                 status = await client.artifacts.wait_for_completion(
                     notebook_id,
                     task_id,
                     timeout=timeout,
+                )
+            if wait:
+                await _notify_progress(
+                    progress_callback,
+                    100.0,
+                    100.0,
+                    "Audio Overview ready.",
                 )
 
             state_val = getattr(status, "status", None)
@@ -1557,13 +1663,31 @@ class NotebookRpcBridge:
         wait: bool = False,
         timeout: float = 300.0,
         options: dict[str, Any] | None = None,
+        progress_callback: ProgressCallback | None = None,
     ) -> dict[str, Any]:
         """Generate a Studio Artifact (report, study_guide, mind_map, quiz, flashcards, slide_deck, data_table, infographic, video)."""
         if options is not None and not isinstance(options, dict):
             raise ValueError("`options` must be a JSON object / dict when provided.")
         opts = options or {}
         kind = artifact_type.lower().strip().replace("-", "_")
+        if kind == "audio":
+            return await self.create_audio_overview(
+                notebook_id=notebook_id,
+                episode_focus=instructions,
+                language_code=language_code,
+                source_ids=source_ids,
+                wait=wait,
+                timeout=timeout,
+                progress_callback=progress_callback,
+            )
         async with self._open_client() as client:
+            if wait:
+                await _notify_progress(
+                    progress_callback,
+                    10.0,
+                    100.0,
+                    f"Starting {kind} Studio artifact generation...",
+                )
             if kind == "mind_map":
                 mm = await client.artifacts.generate_mind_map(
                     notebook_id,
@@ -1571,6 +1695,13 @@ class NotebookRpcBridge:
                     language=language_code,
                     instructions=instructions or None,
                 )
+                if wait:
+                    await _notify_progress(
+                        progress_callback,
+                        100.0,
+                        100.0,
+                        "Studio artifact (mind_map) ready.",
+                    )
                 return {
                     "notebookId": notebook_id,
                     "artifactType": "mind_map",
@@ -1710,15 +1841,6 @@ class NotebookRpcBridge:
                 if opts.get("style_prompt") is not None:
                     vid_kwargs["style_prompt"] = str(opts["style_prompt"])
                 status = await client.artifacts.generate_video(notebook_id, **vid_kwargs)
-            elif kind == "audio":
-                return await self.create_audio_overview(
-                    notebook_id=notebook_id,
-                    episode_focus=instructions,
-                    language_code=language_code,
-                    source_ids=source_ids,
-                    wait=wait,
-                    timeout=timeout,
-                )
             else:
                 raise ValueError(
                     f"Unsupported artifact_type '{artifact_type}'. Expected one of: "
@@ -1728,10 +1850,23 @@ class NotebookRpcBridge:
 
             task_id = getattr(status, "task_id", "")
             if wait and task_id:
+                await _notify_progress(
+                    progress_callback,
+                    40.0,
+                    100.0,
+                    f"Waiting for {kind} Studio artifact completion...",
+                )
                 status = await client.artifacts.wait_for_completion(
                     notebook_id,
                     task_id,
                     timeout=timeout,
+                )
+            if wait:
+                await _notify_progress(
+                    progress_callback,
+                    100.0,
+                    100.0,
+                    f"Studio artifact ({kind}) ready.",
                 )
             state_val = getattr(status, "status", None)
             return {
@@ -1777,6 +1912,7 @@ class NotebookRpcBridge:
         output_format: str | None = None,
         workspace_dir: str | Path | None = None,
         overwrite: bool = False,
+        progress_callback: ProgressCallback | None = None,
     ) -> dict[str, Any]:
         """Download a Studio artifact inside the active workspace directory.
 
@@ -1812,7 +1948,19 @@ class NotebookRpcBridge:
             overwrite=overwrite,
         )
 
+        await _notify_progress(
+            progress_callback,
+            10.0,
+            100.0,
+            f"Preparing workspace download for {kind}...",
+        )
         async with self._open_client() as client:
+            await _notify_progress(
+                progress_callback,
+                50.0,
+                100.0,
+                f"Downloading {kind} artifact...",
+            )
             if kind == "audio":
                 saved = await client.artifacts.download_audio(
                     notebook_id, str(dest), artifact_id=clean_aid
@@ -1859,6 +2007,12 @@ class NotebookRpcBridge:
                     output_format=output_format or "json",
                 )
 
+            await _notify_progress(
+                progress_callback,
+                100.0,
+                100.0,
+                f"Saved {kind} artifact to workspace.",
+            )
             return {
                 "status": "downloaded",
                 "notebookId": notebook_id,
@@ -1915,6 +2069,7 @@ class NotebookRpcBridge:
         prompt: str,
         wait: bool = False,
         timeout: float = 300.0,
+        progress_callback: ProgressCallback | None = None,
     ) -> dict[str, Any]:
         """Revise an individual slide (0-based index) inside an existing slide deck artifact."""
         clean_aid = extract_and_validate_resource_id(artifact_id, "artifact_id")
@@ -1925,6 +2080,13 @@ class NotebookRpcBridge:
             raise ValueError("`prompt` must be a non-empty revision instruction.")
 
         async with self._open_client() as client:
+            if wait:
+                await _notify_progress(
+                    progress_callback,
+                    10.0,
+                    100.0,
+                    f"Submitting revision for slide {slide_index}...",
+                )
             status = await client.artifacts.revise_slide(
                 notebook_id,
                 clean_aid,
@@ -1933,10 +2095,23 @@ class NotebookRpcBridge:
             )
             task_id = getattr(status, "task_id", "")
             if wait and task_id:
+                await _notify_progress(
+                    progress_callback,
+                    40.0,
+                    100.0,
+                    f"Waiting for slide {slide_index} revision completion...",
+                )
                 status = await client.artifacts.wait_for_completion(
                     notebook_id,
                     task_id,
                     timeout=timeout,
+                )
+            if wait:
+                await _notify_progress(
+                    progress_callback,
+                    100.0,
+                    100.0,
+                    f"Slide {slide_index} revision completed.",
                 )
             state_val = getattr(status, "status", None)
             return {
@@ -2282,6 +2457,7 @@ class NotebookRpcBridge:
         notebook_id: str,
         source_ids: list[str] | None = None,
         apply: bool = False,
+        progress_callback: ProgressCallback | None = None,
     ) -> dict[str, Any]:
         """Check Google Drive source freshness and optionally refresh stale sources."""
         clean_target_ids: list[str] | None = None
@@ -2316,8 +2492,24 @@ class NotebookRpcBridge:
             stale_ids: list[str] = []
             refreshed_ids: list[str] = []
             failed_count = 0
+            total_candidates = len(candidates)
 
-            for sid, src in candidates:
+            if total_candidates == 0:
+                await _notify_progress(
+                    progress_callback,
+                    0.0,
+                    1.0,
+                    "Checking Google Drive sources...",
+                )
+            else:
+                await _notify_progress(
+                    progress_callback,
+                    0.0,
+                    float(total_candidates),
+                    f"Checking {total_candidates} Google Drive source(s)...",
+                )
+
+            for idx, (sid, src) in enumerate(candidates, start=1):
                 if src is None:
                     failed_count += 1
                     results.append(
@@ -2329,6 +2521,12 @@ class NotebookRpcBridge:
                             "refreshed": False,
                             "error": "Source not found in notebook.",
                         }
+                    )
+                    await _notify_progress(
+                        progress_callback,
+                        float(idx),
+                        float(total_candidates),
+                        f"Processed Drive source {sid} ({idx}/{total_candidates})",
                     )
                     continue
 
@@ -2350,6 +2548,12 @@ class NotebookRpcBridge:
                     entry["status"] = "check_failed"
                     entry["error"] = str(exc)
                     results.append(entry)
+                    await _notify_progress(
+                        progress_callback,
+                        float(idx),
+                        float(total_candidates),
+                        f"Processed Drive source {sid} ({idx}/{total_candidates})",
+                    )
                     continue
 
                 entry["fresh"] = is_fresh
@@ -2359,12 +2563,24 @@ class NotebookRpcBridge:
                     fresh_count += 1
                     entry["status"] = "fresh"
                     results.append(entry)
+                    await _notify_progress(
+                        progress_callback,
+                        float(idx),
+                        float(total_candidates),
+                        f"Processed Drive source {sid} ({idx}/{total_candidates})",
+                    )
                     continue
 
                 stale_ids.append(sid)
                 if not apply:
                     entry["status"] = "stale"
                     results.append(entry)
+                    await _notify_progress(
+                        progress_callback,
+                        float(idx),
+                        float(total_candidates),
+                        f"Processed Drive source {sid} ({idx}/{total_candidates})",
+                    )
                     continue
 
                 try:
@@ -2377,6 +2593,20 @@ class NotebookRpcBridge:
                     entry["status"] = "refresh_failed"
                     entry["error"] = str(exc)
                 results.append(entry)
+                await _notify_progress(
+                    progress_callback,
+                    float(idx),
+                    float(total_candidates),
+                    f"Processed Drive source {sid} ({idx}/{total_candidates})",
+                )
+
+            if total_candidates == 0:
+                await _notify_progress(
+                    progress_callback,
+                    1.0,
+                    1.0,
+                    "No Google Drive sources found.",
+                )
 
         if not apply:
             overall_status = "preview"

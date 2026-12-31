@@ -126,6 +126,11 @@ def build_engine_bundle(workspace_dir: str | None = None) -> EngineBundle:
             binding.gcp_endpoint_location if binding and binding.gcp_endpoint_location else None
         ),
         engine_id=binding.gcp_engine_id if binding and binding.gcp_engine_id else None,
+        enable_interact_sources=(
+            binding.gcp_enable_interact_sources
+            if binding and binding.gcp_enable_interact_sources is not None
+            else None
+        ),
     )
     rpc = NotebookRpcBridge(config=cfg)
     strict = bool(cfg.strict_official_only or (binding and binding.strict_official_only))
@@ -143,7 +148,10 @@ def build_engine_bundle(workspace_dir: str | None = None) -> EngineBundle:
 def _enterprise_supports(bundle: EngineBundle, capability: OperationCapability) -> bool:
     if capability in ENTERPRISE_V1ALPHA_CAPABILITIES:
         return True
-    return bool(capability == OperationCapability.QUERY_NOTEBOOK and bundle.enterprise.engine_id)
+    return bool(
+        capability == OperationCapability.QUERY_NOTEBOOK
+        and (bundle.enterprise.engine_id or bundle.enterprise.enable_interact_sources)
+    )
 
 
 def resolve_engine_for_capability(

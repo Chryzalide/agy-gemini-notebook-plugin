@@ -1,6 +1,6 @@
 # Next Steps & Implementation Roadmap (`agy-gemini-notebook-plugin`)
 
-This document tracks completed milestones and remaining engineering, testing, and release tasks for `agy-gemini-notebook-plugin`. The plugin is currently deployed in production at **`v1.8.0`** (`24` consolidated MCP tools, `234` passing tests, published on PyPI). See Section 5 for the upcoming **`v1.9.0` – `v1.10.0`** roadmap.
+This document tracks completed milestones and remaining engineering, testing, and release tasks for `agy-gemini-notebook-plugin`. The plugin is currently deployed in production at **`v1.9.0`** (`24` consolidated MCP tools with `ToolAnnotations`, `243` passing tests, published on PyPI). See Section 5 for the upcoming **`v1.10.0`** roadmap.
 
 ---
 
@@ -192,15 +192,16 @@ This section serves as a **self-contained handoff specification** so a new Antig
 
 ---
 
-### Lot 9 (`v1.9.0`) — MCP Tool Annotations, Progress & Output Size Limits, and Enterprise `interactSources` Exploration — ⏳ NEXT UP
-- [ ] Add MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) across all `24` MCP tools in `src/agy_gemini_notebook/mcp_server.py`.
-- [ ] Add MCP progress reporting on long-running operations (sync, Deep Research, artifact generation/download) and safe output size limits with explicit truncation metadata on large text/history responses.
-- [ ] Explore and optionally integrate `projects.locations.notebooks.interactSources` (`v1alpha`) if a Google Cloud Enterprise test project is available.
-- [ ] Add dedicated regression tests in `tests/test_lot9_annotations_and_limits.py`.
+### Lot 9 (`v1.9.0`) — MCP Tool Annotations, Progress & Output Size Limits, and Enterprise `interactSources` Exploration — ✅ COMPLETED
+- [x] Added MCP `ToolAnnotations` (`title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) across all `24` MCP tools in `src/agy_gemini_notebook/mcp_server.py`.
+- [x] Added advisory MCP progress reporting (`report_progress` via optional `ctx: Context | None = None`, hidden from JSON schema and 100% backward-compatible with direct Python/CLI calls) on `notebook_sync_files`, `notebook_sync_drive`, `notebook_research`, `notebook_research_status`, `notebook_create_audio`, `notebook_generate_artifact`, and `notebook_artifacts(action="download"|"revise_slide")`.
+- [x] Added safe output size limits (`max_chars` and source-text `offset`/`next_offset`) with explicit `truncated`, `total_chars`, `returned_chars`, and `truncation_notice` metadata on `notebook_get_source_text`, `notebook_search_sources`, `notebook_chat(action="history"|"export")`, `notebook_research`, and `notebook_research_status` — without ever truncating files exported to disk (`output_path`).
+- [x] Verified Google's official `discoveryengine:v1alpha` Discovery Document for `projects.locations.notebooks.interactSources` (`POST .../notebooks/{notebookId}:interactSources`), implemented `GcpNotebookEnterpriseClient.interact_sources()`, and wired it as an opt-in route (`GCP_ENABLE_INTERACT_SOURCES=1` / `gcp_enable_interact_sources: true`) with EUC `403` fallback/remediation while keeping `servingConfigs:answer` (`GCP_ENGINE_ID`) as the default Enterprise Q&A path.
+- [x] Added dedicated regression tests in `tests/test_lot9_annotations_and_limits.py` and strengthened `test_mcp_stdio_server_handshake` (`243` tests total, `24` MCP tools).
 
 ---
 
-### Lot 10 (`v1.10.0`) — Reproducible Lockfile, Static Typing, Cross-OS CI, Single Version Source & GitHub Releases — 📋 PLANNED
+### Lot 10 (`v1.10.0`) — Reproducible Lockfile, Static Typing, Cross-OS CI, Single Version Source & GitHub Releases — ⏳ NEXT UP
 - [ ] Commit a reproducible `uv.lock` and define minimum dependency version bounds in `pyproject.toml`.
 - [ ] Add `mypy` static type checks, a `pytest` coverage gate, and a `macos-latest` / `windows-latest` CI matrix in `.github/workflows/ci.yml`.
 - [ ] Establish a single source of version truth across package metadata and automate GitHub Releases in `.github/workflows/release.yml`.
