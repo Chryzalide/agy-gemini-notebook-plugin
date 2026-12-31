@@ -1,7 +1,7 @@
 """Multi-harness installer for Gemini Notebook by Chryzalide (`setup --target`).
 
 Supports non-destructive MCP configuration merging and `SKILL.md` installation
-across Google Antigravity 2, VS Code, Cursor, Claude Code, and OpenAI Codex
+across Google Antigravity 2, T3 Code, VS Code, Cursor, Claude Code, and OpenAI Codex
 in both `user` (global) and `workspace` (repository) scopes, whether running
 from a local source checkout or an installed PyPI wheel.
 """
@@ -22,10 +22,42 @@ from typing import Any
 
 from agy_gemini_notebook.config import resolve_workspace_dir
 
-SUPPORTED_TARGETS: tuple[str, ...] = ("antigravity", "vscode", "cursor", "claude", "codex")
+SUPPORTED_TARGETS: tuple[str, ...] = (
+    "antigravity",
+    "vscode",
+    "cursor",
+    "claude",
+    "codex",
+    "t3code",
+)
+TARGET_ALIASES: dict[str, str] = {"t3": "t3code", "t3-code": "t3code"}
 VALID_SCOPES: tuple[str, ...] = ("user", "workspace")
 MCP_SERVER_NAME = "gemini_notebook_mcp"
 ALLOWED_ASSETS: frozenset[str] = frozenset({"SKILL.md", "AGENTS.md"})
+
+
+def normalize_target_name(target: str) -> str:
+    """Normalize target harness aliases (e.g. `t3` / `t3-code` -> `t3code`)."""
+    cleaned = str(target).strip().lower()
+    return TARGET_ALIASES.get(cleaned, cleaned)
+
+
+def _is_live_t3code_agent_session() -> bool:
+    """Return True when running inside a live T3 Code agent environment."""
+    return bool(
+        os.environ.get("T3_ACP_MCP_NODE", "").strip()
+        or os.environ.get("T3_ACP_MCP_CALL", "").strip()
+    )
+
+
+def _t3code_user_settings_path(home: Path, *, explicit_home: bool = False) -> Path:
+    """Resolve T3 Code's user-scoped `userdata/settings.json` path."""
+    if not explicit_home:
+        for env_key in ("T3CODE_HOME", "T3_HOME"):
+            raw = os.environ.get(env_key, "").strip()
+            if raw:
+                return Path(raw).expanduser().resolve() / "userdata" / "settings.json"
+    return home / ".t3" / "userdata" / "settings.json"
 
 _SOURCE_ASSET_MAP: dict[str, tuple[str, ...]] = {
     "SKILL.md": ("skills", "gemini-notebook", "SKILL.md"),
@@ -88,6 +120,7 @@ def resolve_mcp_server_entry(
     repo_root: Path | None = None,
 ) -> dict[str, Any]:
     """Resolve the portable MCP server command and entry schema for ``target`` and ``scope``."""
+    target = normalize_target_name(target)
     if target not in SUPPORTED_TARGETS:
         raise ValueError(f"Unsupported target {target!r}. Expected one of {SUPPORTED_TARGETS}.")
     if scope not in VALID_SCOPES:
@@ -135,7 +168,7 @@ def resolve_mcp_server_entry(
     if target == "claude":
         return {"type": "stdio", "command": command, "args": args}
 
-    # antigravity and codex
+    # antigravity, codex, and t3code
     return {"command": command, "args": args}
 
 
@@ -575,6 +608,7 @@ def _install_single_target(
     home: Path,
     repo_root: Path | None,
     dry_run: bool,
+    explicit_home: bool = False,
 ) -> dict[str, Any]:
     """Install MCP configuration and `SKILL.md` for a single harness target."""
     checkout_root = detect_plugin_checkout_root(repo_root)
@@ -709,6 +743,58 @@ def _install_single_target(
             "skill": install_skill_file(skill_path, repo_root=repo_root, dry_run=dry_run),
         }
 
+    if target == "t3code":
+        if scope == "user":
+            mcp_path = _t3code_user_settings_path(home, explicit_home=explicit_home)
+            skill_path = home / ".agents" / "skills" / "gemini-notebook" / "SKILL.md"
+            skill_res = install_skill_file(skill_path, repo_root=repo_root, dry_run=dry_run)
+            if _is_live_t3code_agent_session() and not explicit_home:
+                mcp_res: dict[str, Any] = {
+                    "action": "deferred_to_t3_mcp_server_update",
+                    "path": str(mcp_path),
+                    "format": "json",
+                    "container_key": "mcpServers",
+                    "entry": server_entry,
+                    "t3_mcp_server_update": {
+                        "name": MCP_SERVER_NAME,
+                        "server": {"enabled": True, **server_entry},
+                    },
+                    "note": (
+                        "Running inside a live T3 Code agent session: register "
+                        f"{MCP_SERVER_NAME!r} via T3 Code's `t3_mcp_server_update` tool "
+                        "instead of writing settings.json directly."
+                    ),
+                }
+            else:
+                mcp_res = merge_mcp_json_file(
+                    mcp_path, "mcpServers", MCP_SERVER_NAME, server_entry, dry_run=dry_run
+                )
+            return {
+                "target": "t3code",
+                "scope": scope,
+                "mcp_config": mcp_res,
+                "skill": skill_res,
+            }
+
+        assert ws_root is not None
+        skill_path = _ensure_workspace_contained(
+            ws_root / ".agents" / "skills" / "gemini-notebook" / "SKILL.md", ws_root
+        )
+        return {
+            "target": "t3code",
+            "scope": scope,
+            "mcp_config": {
+                "action": "skipped_user_scoped",
+                "entry": server_entry,
+                "note": (
+                    "T3 Code manages MCP servers in its control plane (`~/.t3/userdata/settings.json`, "
+                    "Settings -> Tools, or `t3_mcp_server_update`); run with `--scope user` outside T3 Code "
+                    "or call `t3_mcp_server_update` from a T3 Code thread."
+                ),
+            },
+            "skill": install_skill_file(skill_path, repo_root=repo_root, dry_run=dry_run),
+        }
+
     raise ValueError(f"Unsupported target {target!r}.")
 
 
@@ -722,6 +808,7 @@ def install_harness(
     repo_root: Path | None = None,
 ) -> dict[str, Any]:
     """Install MCP server configuration and `SKILL.md` for one or all agent harnesses."""
+    target = normalize_target_name(target)
     if target != "all" and target not in SUPPORTED_TARGETS:
         raise ValueError(
             f"Unsupported target {target!r}. Expected one of {(*SUPPORTED_TARGETS, 'all')}."
@@ -729,6 +816,7 @@ def install_harness(
     if scope not in VALID_SCOPES:
         raise ValueError(f"Unsupported scope {scope!r}. Expected one of {VALID_SCOPES}.")
 
+    explicit_home = home_dir is not None
     home = Path(home_dir).expanduser().resolve() if home_dir is not None else Path.home().resolve()
     ws_root: Path | None = None
     if scope == "workspace":
@@ -745,6 +833,7 @@ def install_harness(
                 home=home,
                 repo_root=repo_root,
                 dry_run=dry_run,
+                explicit_home=explicit_home,
             )
             for t in SUPPORTED_TARGETS
         ]
@@ -764,6 +853,7 @@ def install_harness(
         home=home,
         repo_root=repo_root,
         dry_run=dry_run,
+        explicit_home=explicit_home,
     )
     return {
         "status": "ok",

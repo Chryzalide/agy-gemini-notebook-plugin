@@ -97,8 +97,9 @@ agy-gemini-notebook-plugin/
         ├── cli.py                   # Standalone CLI (setup --target, --ai, doctor, auth-storage, invoke, etc.)
         ├── config.py                # Env vars & .agents/notebook.json workspace binding
         ├── doctor.py                # Environment, engine, permissions & Sidecar diagnostic auditor
-        ├── harness_setup.py         # Multi-harness non-destructive MCP & SKILL.md installer
+        ├── harness_setup.py         # Multi-harness non-destructive MCP & SKILL.md installer (incl. t3code)
         ├── mcp_server.py            # FastMCP server exposing all notebook tools
+        ├── panel.py                 # Standalone loopback Web UI launcher (`agy-gemini-notebook panel`)
         └── engines/
             ├── __init__.py
             ├── google_notebook_v1.py   # Official Consumer Gemini Notebook API v1 client
@@ -111,7 +112,7 @@ agy-gemini-notebook-plugin/
 
 ## 4. Next Development Steps (Roadmap)
 
-`Lots 1–10` (`v1.2.0` – `v1.10.0`, 24 consolidated MCP tools with `ToolAnnotations`, `256` regression tests) are completed and deployed on `main`, GitHub Releases, and PyPI. See **`next-steps.md`** at the repository root for the full release history and milestone checklists.
+`Lots 1–10` (`v1.2.0` – `v1.10.0`, 24 consolidated MCP tools with `ToolAnnotations`, `256` regression tests) are completed and deployed on `main`, GitHub Releases, and PyPI. `Lot 11` (`v1.11.0`, first-class T3 Code support, Git linked-worktree binding inheritance, and standalone `panel` Web UI) is currently in local validation on `develop`. See **`next-steps.md`** at the repository root for the full release history and milestone checklists.
 
 
 ---
@@ -125,7 +126,7 @@ Author: **Souryan Augé** (`https://souryan-auge.fr/`)
 - **`staging`**: Pre-production branch dedicated to real-world integration and E2E testing (`origin/staging`).
 - **`main`**: Stable production branch (`origin/main`).
 - **Mandatory Versioning & Changelog in `README.md`**:
-  - Current release baseline: **`v1.10.0`** (single package version source `src/agy_gemini_notebook/__init__.py` via dynamic Hatchling in `pyproject.toml`, verified in parity with `plugin.json`, `scripts/setup.sh`, `sidecars/notebook_context_panel/ui.html`, and `README.md`, alongside `uv.lock` metadata coherence).
+  - Current release baseline: **`v1.11.0`** (single package version source `src/agy_gemini_notebook/__init__.py` via dynamic Hatchling in `pyproject.toml`, verified in parity with `plugin.json`, `scripts/setup.sh`, `sidecars/notebook_context_panel/ui.html`, and `README.md`, alongside `uv.lock` metadata coherence).
   - **Every change made to this repository MUST be versioned, documented, explained (why & how), and recorded in the `## 📦 Versioning & Changelog` section of `README.md`.**
 - **100% English Codebase & Docs**: Even when conversing with the user in French, all files in the repository (code, comments, docstrings, UI, `README.md`, `SKILL.md`, commit messages) MUST be written **100% in English**.
 - **Zero Local Path Leaks**: Never commit local machine filesystem paths, usernames, mount points, or private environment details to any tracked file in this public repository.

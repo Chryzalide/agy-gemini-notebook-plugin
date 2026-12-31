@@ -141,6 +141,7 @@ start(attached).then(async () => {
       bodies,
       workspaceName: byId("active-workspace-name").textContent,
       bindingBadge: byId("binding-status-badge").textContent,
+      detachDisplay: byId("detach-notebook-btn").style.display || "",
       activeIdText: byId("active-notebook-id").textContent,
       activeFilterHint: byId("active-filter-hint").textContent,
       selectAllChecked: byId("select-all-sources").checked,

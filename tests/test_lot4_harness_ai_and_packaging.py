@@ -162,7 +162,7 @@ def test_merge_codex_toml_rejects_inline_table_collision(tmp_path: Path) -> None
 # -----------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("target", ["antigravity", "vscode", "cursor", "claude", "codex"])
+@pytest.mark.parametrize("target", ["antigravity", "vscode", "cursor", "claude", "codex", "t3code"])
 def test_install_harness_dry_run_writes_nothing(tmp_path: Path, target: str) -> None:
     home_dir = tmp_path / "home"
     ws_dir = tmp_path / "workspace"
@@ -200,7 +200,7 @@ def test_install_harness_all_workspace_scope(tmp_path: Path) -> None:
     )
     assert res["status"] == "ok"
     assert res["target"] == "all"
-    assert len(res["results"]) == 5
+    assert len(res["results"]) == 6
 
     # Nothing written to user home in workspace scope
     assert list(home_dir.rglob("*")) == []
@@ -321,6 +321,8 @@ def test_install_harness_all_user_scope(tmp_path: Path, monkeypatch: pytest.Monk
     assert (home_dir / ".claude.json").is_file()
     assert (home_dir / ".codex" / "config.toml").is_file()
     assert (home_dir / ".codex" / "skills" / "gemini-notebook" / "SKILL.md").is_file()
+    assert (home_dir / ".t3" / "userdata" / "settings.json").is_file()
+    assert (home_dir / ".agents" / "skills" / "gemini-notebook" / "SKILL.md").is_file()
 
 
 # -----------------------------------------------------------------------------

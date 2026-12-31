@@ -704,6 +704,60 @@ def resolve_workspace_dir(workspace_dir: str | Path | None = None) -> Path:
     return cwd
 
 
+def resolve_git_main_worktree_dir(ws_root: str | Path) -> Path | None:
+    """Return the main Git worktree root when `ws_root` is a linked Git worktree, else `None`.
+
+    Pure filesystem inspection following `gitrepository-layout(5)` (no `git` subprocess).
+    """
+    try:
+        root = Path(ws_root).expanduser().resolve(strict=False)
+        dot_git = root / ".git"
+        if not dot_git.is_file() or dot_git.stat().st_size > 8192:
+            return None
+
+        raw_gitdir = ""
+        for line in dot_git.read_text(encoding="utf-8").splitlines():
+            if line.strip().lower().startswith("gitdir:"):
+                raw_gitdir = line.partition(":")[2].strip()
+                break
+        if not raw_gitdir:
+            return None
+
+        gitdir_candidate = Path(raw_gitdir)
+        gitdir_path = (
+            (root / gitdir_candidate) if not gitdir_candidate.is_absolute() else gitdir_candidate
+        ).resolve(strict=False)
+        if not gitdir_path.is_dir():
+            return None
+
+        commondir_file = gitdir_path / "commondir"
+        if commondir_file.is_file() and commondir_file.stat().st_size <= 4096:
+            commondir_raw = commondir_file.read_text(encoding="utf-8").strip()
+            if not commondir_raw:
+                return None
+            common_candidate = Path(commondir_raw)
+            common_git_dir = (
+                (gitdir_path / common_candidate)
+                if not common_candidate.is_absolute()
+                else common_candidate
+            ).resolve(strict=False)
+        elif gitdir_path.parent.name == "worktrees":
+            common_git_dir = gitdir_path.parent.parent.resolve(strict=False)
+        else:
+            return None
+
+        if not common_git_dir.is_dir() or common_git_dir.name != ".git":
+            return None
+
+        main_wt = common_git_dir.parent.resolve(strict=False)
+        if main_wt == root or not main_wt.is_dir() or _is_in_credential_store(main_wt):
+            return None
+        _require_project_root(main_wt)
+        return main_wt
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+
+
 def get_binding_path(workspace_dir: str | Path | None = None) -> Path:
     """Return the path to `.agents/notebook.json` inside the target workspace."""
     base = resolve_workspace_dir(workspace_dir)
@@ -712,11 +766,32 @@ def get_binding_path(workspace_dir: str | Path | None = None) -> Path:
     return base / ".agents" / "notebook.json"
 
 
+def resolve_effective_binding_path(
+    workspace_dir: str | Path | None = None,
+) -> tuple[Path, bool, Path | None]:
+    """Return `(binding_path, inherited_from_main_worktree, git_main_worktree)`.
+
+    A local `.agents/notebook.json` inside the active worktree always takes precedence.
+    When absent and `workspace_dir` is a linked Git worktree, falls back read-only to the
+    main worktree's `.agents/notebook.json`.
+    """
+    base = resolve_workspace_dir(workspace_dir)
+    local_path = get_binding_path(base)
+    main_wt = resolve_git_main_worktree_dir(base)
+    if local_path.is_file():
+        return local_path, False, main_wt
+    if main_wt is not None:
+        inherited_path = main_wt / ".agents" / "notebook.json"
+        if inherited_path.is_file():
+            return inherited_path, True, main_wt
+    return local_path, False, main_wt
+
+
 def load_workspace_binding(
     workspace_dir: str | Path | None = None,
 ) -> WorkspaceNotebookBinding | None:
     """Load the attached notebook configuration for the workspace, if present."""
-    path = get_binding_path(workspace_dir)
+    path, _inherited, _main_wt = resolve_effective_binding_path(workspace_dir)
     if not path.is_file():
         return None
     try:
@@ -880,6 +955,7 @@ def describe_environment(workspace_dir: str | Path | None = None) -> dict[str, A
     """Return diagnostic status of engines and current workspace notebook binding."""
     cfg = PluginConfig()
     resolved_ws = resolve_workspace_dir(workspace_dir)
+    eff_binding_path, binding_inherited, main_wt = resolve_effective_binding_path(resolved_ws)
     binding, binding_error = load_workspace_binding_safe(resolved_ws)
 
     raw_project_id = cfg.gcp_project_id or (binding.gcp_project_id if binding else None)
@@ -899,7 +975,9 @@ def describe_environment(workspace_dir: str | Path | None = None) -> dict[str, A
     return {
         "workspace_dir": str(resolved_ws),
         "workspace_name": resolved_ws.name or str(resolved_ws),
-        "binding_file": str(get_binding_path(resolved_ws)),
+        "binding_file": str(eff_binding_path),
+        "binding_inherited_from_worktree": binding_inherited,
+        "git_main_worktree": str(main_wt) if main_wt is not None else None,
         "attached_notebook": binding.model_dump(exclude_none=True) if binding else None,
         "binding_error": binding_error,
         "google_notebook_v1": {

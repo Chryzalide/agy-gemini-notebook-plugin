@@ -37,8 +37,8 @@ from agy_gemini_notebook.auth_store import (
 from agy_gemini_notebook.config import (
     PluginConfig,
     WorkspaceNotebookBinding,
-    get_binding_path,
     load_workspace_binding,
+    resolve_effective_binding_path,
     resolve_workspace_dir,
     validate_gcp_project_id,
 )
@@ -613,7 +613,7 @@ def _check_workspace_binding(
     workspace_dir: str | Path | None,
 ) -> tuple[dict[str, Any], WorkspaceNotebookBinding | None]:
     """Audit `.agents/notebook.json` workspace binding validity."""
-    binding_path = get_binding_path(workspace_dir)
+    binding_path, inherited, main_wt = resolve_effective_binding_path(workspace_dir)
     if not binding_path.is_file():
         return (
             _make_check(
@@ -621,7 +621,12 @@ def _check_workspace_binding(
                 "workspace",
                 "info",
                 f"No workspace notebook binding found at `{binding_path}`.",
-                details={"binding_file": str(binding_path), "exists": False},
+                details={
+                    "binding_file": str(binding_path),
+                    "exists": False,
+                    "inherited_from_main_worktree": inherited,
+                    "git_main_worktree": str(main_wt) if main_wt else None,
+                },
                 remediation="Run `agy-gemini-notebook attach <notebook_id>` or `agy-gemini-notebook create \"Title\"`.",
             ),
             None,
@@ -636,7 +641,13 @@ def _check_workspace_binding(
                 "workspace",
                 "fail",
                 f"Invalid workspace binding in `{binding_path}`: {exc}",
-                details={"binding_file": str(binding_path), "exists": True, "error": str(exc)},
+                details={
+                    "binding_file": str(binding_path),
+                    "exists": True,
+                    "error": str(exc),
+                    "inherited_from_main_worktree": inherited,
+                    "git_main_worktree": str(main_wt) if main_wt else None,
+                },
                 remediation="Fix `.agents/notebook.json` or re-run `agy-gemini-notebook attach <notebook_id>`.",
             ),
             None,
@@ -650,6 +661,7 @@ def _check_workspace_binding(
             "pass",
             f"Workspace bound to notebook `{binding.notebook_id}`"
             + (f" ({binding.title})" if binding.title else "")
+            + (" (inherited from main Git worktree)" if inherited else "")
             + ".",
             details={
                 "binding_file": str(binding_path),
@@ -660,6 +672,8 @@ def _check_workspace_binding(
                 "aliases_count": len(binding.aliases),
                 "active_source_ids_count": len(binding.active_source_ids),
                 "strict_official_only": binding.strict_official_only,
+                "inherited_from_main_worktree": inherited,
+                "git_main_worktree": str(main_wt) if main_wt else None,
             },
         ),
         binding,
@@ -868,7 +882,7 @@ def _check_sidecar_status(
                 "sidecar.status",
                 "sidecar",
                 "info",
-                "Installed from PyPI wheel (Sidecar UI is only bundled in a git source checkout; MCP, CLI & SKILL.md are active).",
+                "Installed from PyPI wheel (Antigravity Desktop Sidecar uses a git source checkout; run `agy-gemini-notebook panel` for the standalone Web UI).",
                 details={
                     "install_mode": "wheel",
                     "running": False,
@@ -1015,7 +1029,7 @@ def run_doctor(
     # Resolve engine bundle cleanly even if binding failed validation
     routing_mode = "unconfigured"
     rpc_bridge: Any
-    if binding is not None or not get_binding_path(workspace_dir).is_file():
+    if binding is not None or not resolve_effective_binding_path(workspace_dir)[0].is_file():
         _, bundle = resolve_engine_for_capability(
             OperationCapability.LIST_NOTEBOOKS,
             engine="auto",

@@ -618,7 +618,7 @@
   <header class="header">
     <div class="header-title">
       <h1>📓 Gemini Notebook by Chryzalide</h1>
-      <span id="active-engine-badge" class="badge">Tri-Engine v1.10.0</span>
+      <span id="active-engine-badge" class="badge">Tri-Engine v1.11.0</span>
     </div>
     <div class="header-actions">
       <button id="refresh-btn" class="icon-btn" type="button" title="Refresh status and notebooks">
@@ -903,6 +903,7 @@
       workspaceDir: "",
       workspaceName: "",
       attachedNotebook: null,
+      bindingInherited: false,
       bindingError: "",
       staleBinding: false,
       notebooks: [],
@@ -1171,8 +1172,9 @@
       }
     }
 
-    function renderWorkspaceBinding(binding, bindingError = "") {
+    function renderWorkspaceBinding(binding, bindingError = "", inherited = false) {
       state.attachedNotebook = binding;
+      state.bindingInherited = Boolean(inherited);
       state.bindingError = bindingError || "";
       state.staleBinding = false;
 
@@ -1205,7 +1207,7 @@
         ? [...binding.active_source_ids]
         : [];
       state.noActiveSources = Boolean(binding.no_active_sources);
-      els.bindingBadge.textContent = "Attached";
+      els.bindingBadge.textContent = state.bindingInherited ? "Attached (Worktree)" : "Attached";
       els.bindingBadge.className = "badge ok";
       els.activeTitle.textContent = binding.title || binding.notebook_id;
       const filterDesc = state.noActiveSources
@@ -1214,7 +1216,7 @@
           ? "all sources active"
           : `${state.activeSourceIds.length} source(s) filtered`;
       els.activeId.textContent = `ID: ${binding.notebook_id} • ${filterDesc}`;
-      if (els.detachBtn) els.detachBtn.style.display = "inline-flex";
+      if (els.detachBtn) els.detachBtn.style.display = state.bindingInherited ? "none" : "inline-flex";
       els.syncDocsBtn.disabled = false;
 
       if (binding.engine) {
@@ -1639,7 +1641,11 @@
             "No workspace open";
           els.activeWorkspaceName.textContent = resolvedName;
         }
-        renderWorkspaceBinding(statusData.attached_notebook, statusData.binding_error || "");
+        renderWorkspaceBinding(
+          statusData.attached_notebook,
+          statusData.binding_error || "",
+          Boolean(statusData.binding_inherited_from_worktree)
+        );
         renderWorkspaceDocs(statusData.workspace_docs);
 
         try {

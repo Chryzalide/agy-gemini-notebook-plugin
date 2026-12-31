@@ -100,6 +100,8 @@ jobs:
               names = zf.namelist()
               assert "agy_gemini_notebook/_assets/SKILL.md" in names, "Missing bundled SKILL.md in wheel"
               assert "agy_gemini_notebook/_assets/AGENTS.md" in names, "Missing bundled AGENTS.md in wheel"
+              assert "agy_gemini_notebook/_assets/panel_server.py" in names, "Missing bundled panel_server.py in wheel"
+              assert "agy_gemini_notebook/_assets/ui.html" in names, "Missing bundled ui.html in wheel"
               assert "agy_gemini_notebook/py.typed" in names, "Missing PEP 561 py.typed marker in wheel"
               entry_points = [n for n in names if n.endswith(".dist-info/entry_points.txt")]
               assert entry_points, "Missing entry_points.txt in wheel"

@@ -66,6 +66,8 @@ jobs:
               names = zf.namelist()
               assert "agy_gemini_notebook/_assets/SKILL.md" in names
               assert "agy_gemini_notebook/_assets/AGENTS.md" in names
+              assert "agy_gemini_notebook/_assets/panel_server.py" in names
+              assert "agy_gemini_notebook/_assets/ui.html" in names
               assert "agy_gemini_notebook/py.typed" in names
               for name in names:
                   assert not any(bad in name for bad in forbidden_parts), f"Forbidden file in wheel: {name}"
@@ -91,6 +93,8 @@ jobs:
           mkdir -p /tmp/wheel-ws
           /tmp/wheel-smoke/bin/agy-gemini-notebook -w /tmp/wheel-ws setup --target vscode --scope workspace --dry-run > /tmp/wheel-setup.json
           /tmp/wheel-smoke/bin/agy-gemini-notebook setup --target cursor --scope workspace --dry-run -w /tmp/wheel-ws > /dev/null
+          /tmp/wheel-smoke/bin/agy-gemini-notebook -w /tmp/wheel-ws setup --target t3code --scope workspace --dry-run > /dev/null
+          /tmp/wheel-smoke/bin/agy-gemini-notebook -w /tmp/wheel-ws panel --check > /tmp/wheel-panel.json
           /tmp/wheel-smoke/bin/agy-gemini-notebook -w /tmp/wheel-ws doctor --no-gcloud-service-check > /tmp/wheel-doctor.json || true
           python3 - <<'PY'
           import json
@@ -102,6 +106,10 @@ jobs:
           assert payload["harness_setup"]["skill"]["source"] == "wheel_asset"
           assert payload["harness_setup"]["skill"]["action"] == "would_create"
           assert not list(pathlib.Path("/tmp/wheel-ws").iterdir())
+
+          panel = json.loads(pathlib.Path("/tmp/wheel-panel.json").read_text(encoding="utf-8"))
+          assert panel["status"] == "ok", panel
+          assert panel["asset_source"] == "wheel_asset", panel
 
           doctor = json.loads(pathlib.Path("/tmp/wheel-doctor.json").read_text(encoding="utf-8"))
           by_id = {c["id"]: c for c in doctor["checks"]}

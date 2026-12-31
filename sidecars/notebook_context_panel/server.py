@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import subprocess
 import sys
 from http import HTTPStatus
@@ -112,7 +113,7 @@ _strip_sidecar_dir_from_sys_path(SIDECAR_DIR)
 if __name__ == "__main__":
     _maybe_reexec_in_venv(REPO_ROOT)
 
-if str(REPO_ROOT / "src") not in sys.path:
+if (REPO_ROOT / "src").is_dir() and str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 for _venv_site in _matching_venv_site_packages(REPO_ROOT):
     if str(_venv_site) not in sys.path:
@@ -134,6 +135,7 @@ from agy_gemini_notebook.config import (
     get_binding_path,
     load_workspace_binding,
     load_workspace_binding_safe,
+    resolve_effective_binding_path,
     resolve_workspace_dir,
     save_workspace_binding,
     updated_binding,
@@ -377,13 +379,21 @@ def _free_output_path(requested: str, root: Path) -> Path:
 
 
 def _is_unscoped_sidecar_cwd(bound_ws: str | None = None) -> bool:
-    """Return True when launched inside `SIDECAR_DIR` with no workspace configured."""
-    return (
-        bound_ws is None
-        and not os.environ.get("AGY_WORKSPACE_DIR", "").strip()
-        and not os.environ.get("VSCODE_WORKSPACE_FOLDER", "").strip()
-        and Path.cwd().resolve() == SIDECAR_DIR
-    )
+    """Return True when launched inside `SIDECAR_DIR` or a non-project dir with no workspace configured."""
+    if (
+        bound_ws is not None
+        or os.environ.get("AGY_WORKSPACE_DIR", "").strip()
+        or os.environ.get("VSCODE_WORKSPACE_FOLDER", "").strip()
+    ):
+        return False
+    cwd = Path.cwd().resolve()
+    if cwd == SIDECAR_DIR:
+        return True
+    try:
+        _require_project_root(cwd)
+    except ValueError:
+        return True
+    return False
 
 
 async def api_get_status(
@@ -715,11 +725,14 @@ async def api_detach_notebook(
         workspace_dir,
         require_workspace=True,
     )
+    _, inherited_before, main_wt = resolve_effective_binding_path(ws)
     removed = clear_workspace_binding(ws)
     return {
         "status": "detached",
         "removed": removed,
         "binding_file": str(get_binding_path(ws)),
+        "inherited_from_main_worktree": bool(not removed and inherited_before),
+        "git_main_worktree": str(main_wt) if main_wt else None,
     }
 
 
@@ -1446,12 +1459,15 @@ def create_server(
 ) -> ThreadingHTTPServer:
     """Create a configured `ThreadingHTTPServer` instance (useful for testing and embedding)."""
 
+    class BoundSidecarServer(ThreadingHTTPServer):
+        address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
+
     class BoundSidecarHandler(SidecarRequestHandler):
         pass
 
     BoundSidecarHandler.workspace_dir = workspace_dir
     BoundSidecarHandler.auth_token = auth_token
-    return ThreadingHTTPServer((host, port), BoundSidecarHandler)
+    return BoundSidecarServer((host, port), BoundSidecarHandler)
 
 
 def resolve_sidecar_port(default: int = 8000) -> int:

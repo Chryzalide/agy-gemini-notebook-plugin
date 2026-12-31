@@ -1,13 +1,13 @@
 # 📓 Gemini Notebook by Chryzalide (`agy-gemini-notebook-plugin`)
 
-![Version](https://img.shields.io/badge/version-v1.10.0-blue)
+![Version](https://img.shields.io/badge/version-v1.11.0-blue)
 [![PyPI](https://img.shields.io/pypi/v/agy-gemini-notebook-plugin?color=3776AB&logo=pypi&logoColor=white)](https://pypi.org/project/agy-gemini-notebook-plugin/)
 [![CI](https://github.com/Chryzalide/agy-gemini-notebook-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/Chryzalide/agy-gemini-notebook-plugin/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-green)
 [![Author](https://img.shields.io/badge/author-Souryan%20Aug%C3%A9-purple)](https://souryan-auge.fr/)
 
-**Invoke and pilot Gemini Notebooks (Official API v1, NotebookLM & NotebookLM Enterprise) from Google Antigravity 2, VS Code, Cursor, Claude Code, Codex, and the CLI.**
+**Invoke and pilot Gemini Notebooks (Official API v1, NotebookLM & NotebookLM Enterprise) from Google Antigravity 2, T3 Code, VS Code, Cursor, Claude Code, Codex, and the CLI.**
 
 In November 2026, Google launched the official Consumer **Gemini Notebook API** (`notebook.googleapis.com/v1`) and remote MCP (`notebook.googleapis.com/mcp`) in Public Preview—currently covering **write-only ingestion and basic metadata** (no grounded Q&A, no Deep Research, no local file upload via MCP, and no Google Workspace accounts). **`Gemini Notebook by Chryzalide`** (`agy-gemini-notebook-plugin`) bridges that gap under a **Tri-Engine Official-First** architecture: routing supported CRUD & chunked `UploadSource` through Google's official APIs first, while adding **grounded Q&A, autonomous Fast & Deep Research, Studio Artifacts, local `.agents/notebook.json` binding, and the Antigravity 2 Sidecar UI**.
 
@@ -40,14 +40,14 @@ Google's official `notebook.googleapis.com` Public Preview is a welcome step for
 
 ### Why Official-First, Workspace-Bound & 24 Consolidated Tools?
 
-| Capability / Dimension | Official Google API & Remote MCP (`notebook.googleapis.com`) | Typical Unofficial RPC-Only MCP Wrappers | **Gemini Notebook by Chryzalide (`v1.10.0`)** |
+| Capability / Dimension | Official Google API & Remote MCP (`notebook.googleapis.com`) | Typical Unofficial RPC-Only MCP Wrappers | **Gemini Notebook by Chryzalide (`v1.11.0`)** |
 | :--- | :--- | :--- | :--- |
 | **API Compliance & Strict Mode** | 100% official `v1` preview (no local MCP file upload) | Unofficial `batchexecute` RPCs only | **Official-First Tri-Engine** (`v1` + `v1alpha` + optional `NOTEBOOK_STRICT_OFFICIAL_ONLY=1`) |
 | **Account Coverage** | Personal Google Accounts only | Personal consumer accounts (`notebooklm.google.com`) | **Both Personal & Workspace/Enterprise** (`GCP_PROJECT_ID` + `GCP_PROJECT_NUMBER`) |
 | **Q&A, Deep Research & Studio** | Not available yet | Supported (no official fallback) | **Full Q&A (up to 5 notebooks), Deep Research, Studio Artifacts & Notes** |
 | **Workspace Context & Guardrails** | Stateless remote MCP | Stateless; often exposes raw paths & unguarded deletes | **`.agents/notebook.json` binding, aliases, source filter, path containment, `confirm=True` & OS Keyring** |
 | **MCP Context Footprint** | Write-only subset | Often 40–60+ single-purpose tools | **24 consolidated, action-based tools** with `ToolAnnotations`, progress reporting & output limits + MCP Resources/Prompts |
-| **IDE & Visual UX** | Remote MCP URL only | Manual JSON config; CLI/MCP only | **`setup --target` (5 harnesses), `--ai`, `doctor --human` & Antigravity 2 Sidecar (Sources, Artifacts & Keyring badge)** |
+| **IDE & Visual UX** | Remote MCP URL only | Manual JSON config; CLI/MCP only | **`setup --target` (6 harnesses incl. T3 Code), Git worktree inheritance, `--ai`, `doctor --human`, Antigravity 2 Sidecar & standalone `panel` Web UI** |
 
 ---
 
@@ -80,10 +80,12 @@ Google's official `notebook.googleapis.com` Public Preview is a welcome step for
 - 🔐 **Optional OS Keyring Credential Storage & Diagnostic `doctor` Audit**:
   - Store Engine 2 browser session cookies in your operating system's native secret store (`NOTEBOOKLM_STORAGE_BACKEND=keyring`, optional `keyring` extra: macOS Keychain, Linux SecretService/KWallet, Windows Credential Locker) instead of leaving plaintext JSON files on disk—with concurrency-safe ephemeral `0600` temp materialization (inside `0700` dirs) wiped in `finally` and one-command migration (`agy-gemini-notebook auth-storage migrate-to-keyring` / `migrate-to-file`).
   - Run `agy-gemini-notebook doctor --human` (or JSON output by default) to audit Python/`.venv`/packages, all three engines (ADC, `notebook.googleapis.com` enablement, `gcloud`), `0600`/`0700` session file permissions, `strict_official_only`, `.agents/notebook.json`, Antigravity 2 plugin symlink, and Sidecar liveness.
-- 🖥️ **Multi-Environment Ready (Antigravity 2 + VS Code + Cursor + Claude Code + Codex + CLI)**:
+- 🖥️ **Multi-Environment Ready (Antigravity 2 + T3 Code + VS Code + Cursor + Claude Code + Codex + CLI)**:
   - **Antigravity 2 Plugin**: Native MCP Server + Skill + Grounding Rule + Auxiliary Pane Sidecar UI (**Gemini Notebook by Chryzalide**) featuring live engine status with an **Engine 2 storage badge** (`🔐 Keyring` vs `🔒 File 0600`), 1-click notebook switching, source-level grounding filters, and a **Studio Artifacts panel** with type filtering, format selection, and workspace-safe downloads.
-  - **1-Command Multi-Harness Installer (`setup --target`)**: Non-destructively configure MCP servers and install bundled `SKILL.md` across `antigravity`, `vscode`, `cursor`, `claude`, `codex`, or `all` in either `--scope user` or `--scope workspace` (with `--dry-run` preview), whether running from a git checkout or a PyPI/`uv tool` wheel.
-  - **Standalone CLI (`agy-gemini-notebook`) & `--ai` Reference**: Run `agy-gemini-notebook --ai` for a concise LLM/agent cheat sheet, or invoke, query, rename, sync files, launch Deep Research, audit with `doctor --human`, and manage Studio `artifacts` from any terminal or agent bash tool.
+  - **First-Class T3 Code & Git Worktree Support**: Register once via `agy-gemini-notebook setup --target t3code` (respecting `T3CODE_HOME`/`T3_HOME` and deferring to `t3_mcp_server_update` when run inside a live T3 Code agent session). Linked Git worktrees inherit `.agents/notebook.json` read-only from the main Git worktree automatically unless overridden locally, so parallel multi-LLM threads share the attached notebook seamlessly.
+  - **Standalone Web UI Panel (`agy-gemini-notebook panel`)**: Launch the same token-authenticated, loopback-only context panel in any browser from either a source checkout or an installed PyPI wheel.
+  - **1-Command Multi-Harness Installer (`setup --target`)**: Non-destructively configure MCP servers and install bundled `SKILL.md` across `antigravity`, `t3code` (aliases `t3`, `t3-code`), `vscode`, `cursor`, `claude`, `codex`, or `all` in either `--scope user` or `--scope workspace` (with `--dry-run` preview), whether running from a git checkout or a PyPI/`uv tool` wheel.
+  - **Standalone CLI (`agy-gemini-notebook`) & `--ai` Reference**: Run `agy-gemini-notebook --ai` for a concise LLM/agent cheat sheet, or invoke, query, rename, sync files, launch Deep Research, audit with `doctor --human`, launch `panel --open`, and manage Studio `artifacts` from any terminal or agent bash tool.
 
 ---
 
@@ -337,16 +339,28 @@ The agent will automatically:
 
 ## 🔌 Multi-IDE & CLI Usage
 
-### VS Code, Cursor, Claude Code & Codex (`setup --target`)
+### T3 Code, VS Code, Cursor, Claude Code & Codex (`setup --target`)
 Run the non-destructive multi-harness installer to configure MCP and `SKILL.md` automatically (pass `--dry-run` to preview without writing):
 
 ```bash
+agy-gemini-notebook setup --target t3code --scope user
+agy-gemini-notebook setup --target t3code --scope workspace
 agy-gemini-notebook setup --target vscode --scope workspace
 agy-gemini-notebook setup --target cursor --scope user
 agy-gemini-notebook setup --target claude --scope user
 agy-gemini-notebook setup --target codex --scope user
 # Or configure every supported harness at once:
 agy-gemini-notebook setup --target all --scope user --dry-run
+```
+
+#### T3 Code Control Plane, Git Worktrees & Standalone Web UI Panel
+- **Unified Multi-LLM Registration**: Outside a T3 Code agent session, `agy-gemini-notebook setup --target t3code --scope user` merges `mcpServers.gemini_notebook_mcp` non-destructively into `<t3-home>/userdata/settings.json` (honoring `T3CODE_HOME` / `T3_HOME`, defaulting to `~/.t3/userdata/settings.json`) while preserving existing settings and stored secret objects (`{"stored": true}`), and installs `~/.agents/skills/gemini-notebook/SKILL.md`. Inside a live T3 Code agent session (`T3_ACP_MCP_NODE` / `T3_ACP_MCP_CALL`), it leaves `settings.json` untouched and outputs a ready-to-use `t3_mcp_server_update` payload so the agent registers the server through T3 Code's built-in tool.
+- **Automatic Git Worktree Inheritance**: Parallel T3 Code threads running in linked Git worktrees automatically inherit `.agents/notebook.json` read-only from the main Git worktree (no extra setup required, even though `.agents/notebook.json` is git-ignored). Attaching or toggling sources inside a worktree creates a local override without modifying the main checkout, and file uploads/downloads/exports always stay strictly confined to the active worktree.
+- **Standalone Web UI Panel**: For T3 Code, VS Code, Cursor, Claude Code, Codex, or any browser workflow outside Antigravity 2 Desktop, launch the loopback-only, token-authenticated context panel directly (works from both a git checkout and a PyPI wheel):
+
+```bash
+agy-gemini-notebook panel --open
+agy-gemini-notebook panel --host 127.0.0.1 --port 8765
 ```
 
 If you prefer adding the server manually to `.vscode/mcp.json` (or `.cursor/mcp.json`), authentication is stored centrally in your user configuration directory (e.g., `~/.config/agy-gemini-notebook/notebooklm-auth/profiles/<name>/storage_state.json`, or `NOTEBOOKLM_HOME`, OS keyring, or `gcloud`), so **connecting your session once works simultaneously across Antigravity 2, VS Code, Cursor, Claude Code, Codex, and the CLI**:
@@ -463,6 +477,20 @@ agy-gemini-notebook artifacts revise-slide <artifact_id> --slide-index 0 --promp
 ## 📦 Versioning & Changelog
 
 This project follows strict, transparent versioning. **Every version update and change made to the repository must be documented, explained, and recorded in this section of `README.md`.** `pyproject.toml` derives the Python package version dynamically from `src/agy_gemini_notebook/__init__.py` via Hatchling (`[tool.hatch.version]`), and `python3 -m agy_gemini_notebook._release verify-parity` automatically enforces exact parity across `__init__.py`, `pyproject.toml`, `plugin.json`, `scripts/setup.sh`, `sidecars/notebook_context_panel/ui.html`, and the `README.md` version badge alongside `uv.lock` metadata coherence.
+
+### `v1.11.0` (2026-12-31) — First-Class T3 Code Support (`--target t3code`), Git Worktree Binding Inheritance & Standalone `panel` Web UI
+
+- **First-Class T3 Code Multi-Harness Target (`src/agy_gemini_notebook/harness_setup.py`, `src/agy_gemini_notebook/cli.py`, `tests/test_lot4_harness_ai_and_packaging.py`)**:
+  - **Why**: T3 Code acts as a unified multi-LLM control plane across Claude Code, Codex, OpenCode, and Antigravity, storing MCP server definitions in `<t3-home>/userdata/settings.json` (and forbidding direct edits to `settings.json` from live agent sessions in favor of `t3_mcp_server_update`). Previously, `setup --target` supported only 5 harnesses and lacked a dedicated T3 Code target.
+  - **How**: Added `"t3code"` (with aliases `"t3"` and `"t3-code"`) to `SUPPORTED_TARGETS` and the CLI `--target` choices. In user scope outside a live T3 session, it non-destructively merges `mcpServers.gemini_notebook_mcp` into `<t3-home>/userdata/settings.json` (honoring `T3CODE_HOME`/`T3_HOME` and preserving sibling settings and stored secrets) and installs `~/.agents/skills/gemini-notebook/SKILL.md`. Inside a live T3 Code session (`T3_ACP_MCP_NODE` / `T3_ACP_MCP_CALL`), it defers writing `settings.json` and emits a ready-to-use `t3_mcp_server_update` payload (`action: "deferred_to_t3_mcp_server_update"`). Workspace scope installs `.agents/skills/gemini-notebook/SKILL.md` and explains control-plane registration.
+- **Transparent Git Linked-Worktree `.agents/notebook.json` Inheritance (`src/agy_gemini_notebook/config.py`, `src/agy_gemini_notebook/doctor.py`, `src/agy_gemini_notebook/mcp_server.py`, `sidecars/notebook_context_panel/`, `tests/panel_harness.js`)**:
+  - **Why**: Because `.agents/notebook.json` is git-ignored, isolated Git worktrees spawned by T3 Code threads previously started with no attached notebook.
+  - **How**: Added pure-`pathlib` `resolve_git_main_worktree_dir()` and `resolve_effective_binding_path()` following `gitrepository-layout(5)` (supporting both absolute and relative `gitdir:` pointers plus `commondir`, refusing credential stores and invalid roots). `load_workspace_binding()` inherits `.agents/notebook.json` read-only from the main Git worktree whenever no local override exists, while `save_workspace_binding()`, `clear_workspace_binding()`, and all file containment checks remain strictly confined to the active worktree. Surfaced `binding_inherited_from_worktree` / `inherited_from_main_worktree` and `git_main_worktree` in `describe_environment()`, `doctor`, `mcp_server.py`, Sidecar `server.py`, and `ui.html` (`Attached (Worktree)` badge with hidden Detach button).
+- **Standalone Loopback `agy-gemini-notebook panel` Web UI (`src/agy_gemini_notebook/panel.py`, `src/agy_gemini_notebook/cli.py`, `sidecars/notebook_context_panel/server.py`, `pyproject.toml`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`)**:
+  - **Why**: The interactive context panel previously ran only inside Antigravity 2 Desktop's Auxiliary Pane sidecar and was omitted from PyPI wheels.
+  - **How**: Added `src/agy_gemini_notebook/panel.py` and the `agy-gemini-notebook panel [--host 127.0.0.1] [--port 8765] [--open] [--check]` CLI command. Enforces loopback-only hosts (`127.0.0.1`, `localhost`, `::1` with IPv6 `AF_INET6` support), generates a per-run auth token without writing Antigravity's `server_info.json`, falls back to an ephemeral port if `8765` is busy, and bundles `panel_server.py` + `ui.html` under `agy_gemini_notebook/_assets/` in the wheel (with CI/Release content audits and smoke tests verifying `asset_source == "wheel_asset"`).
+- **Lot 11 Regression Suite & Documentation Sync (`tests/test_lot11_t3code_worktrees_and_panel.py`, `README.md`, `AGENTS.md`, `next-steps.md`, `rules/AGENTS.md`, `skills/gemini-notebook/SKILL.md`, `scripts/setup.sh`, `plugin.json`)**:
+  - **Why & How**: Added comprehensive regression tests covering `t3code` installer modes (including live session deferral and `T3CODE_HOME`), Git linked-worktree inheritance/override/detach isolation, `panel_harness.js` worktree badge state, and standalone `panel` loopback enforcement, busy-port fallback, wheel-asset loading, and CLI `--check`—while keeping exactly `24` consolidated MCP tools with `ToolAnnotations`.
 
 ### `v1.10.0` (2026-12-31) — Reproducible `uv.lock`, Static Typing (`mypy`), Coverage Gate, Cross-OS CI Matrix, Single Version Source & Automated GitHub Releases
 
