@@ -230,7 +230,7 @@ def discover_workspace_docs(workspace_dir: str | Path | None = None) -> list[str
     if docs_dir.is_dir():
         for doc_path in sorted(docs_dir.rglob("*.md"))[:15]:
             if doc_path.is_file():
-                rel = str(doc_path.relative_to(root))
+                rel = doc_path.relative_to(root).as_posix()
                 if rel not in found:
                     found.append(rel)
     return found
@@ -272,7 +272,8 @@ def normalize_source_item(raw: dict[str, Any]) -> dict[str, Any]:
         or source_id
         or "Untitled Source"
     )
-    metadata = raw.get("metadata") if isinstance(raw.get("metadata"), dict) else {}
+    raw_meta = raw.get("metadata")
+    metadata: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
     word_count = raw.get("wordCount")
     if word_count is None:
         word_count = metadata.get("wordCount")
@@ -1050,9 +1051,9 @@ async def api_download_artifact(
 
     output_path_str = str(res.get("outputPath") or validated_output)
     try:
-        rel_output = str(Path(output_path_str).resolve(strict=False).relative_to(root))
+        rel_output = Path(output_path_str).resolve(strict=False).relative_to(root).as_posix()
     except ValueError:
-        rel_output = str(validated_output.relative_to(root))
+        rel_output = validated_output.relative_to(root).as_posix()
 
     return {
         **res,
@@ -1105,12 +1106,21 @@ def _load_preload_js() -> str:
     return "// Preload bridge\nwindow.__sidecarReady = true;\n"
 
 
+def _first_param(params: dict[str, list[str]], *keys: str) -> str | None:
+    """Return the first query parameter value for the given keys, or None."""
+    for key in keys:
+        values = params.get(key)
+        if values:
+            return values[0]
+    return None
+
+
 class SidecarRequestHandler(SimpleHTTPRequestHandler):
     """Serves `ui.html`, static assets, and `/api/*` JSON endpoints for the Aux Pane sidecar."""
 
     workspace_dir: str | None = None
     auth_token: str | None = None
-    timeout: int = 30
+    timeout = 30
     MAX_BODY_BYTES: int = 1_048_576
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -1231,7 +1241,7 @@ class SidecarRequestHandler(SimpleHTTPRequestHandler):
         return data
 
     def _effective_workspace_dir(self, query_params: dict[str, list[str]]) -> str | None:
-        req_ws = (query_params.get("workspace_dir") or [None])[0]
+        req_ws = _first_param(query_params, "workspace_dir")
         return _resolve_allowed_workspace(req_ws, self.workspace_dir)
 
     def do_GET(self) -> None:
@@ -1258,12 +1268,12 @@ class SidecarRequestHandler(SimpleHTTPRequestHandler):
             ui_path = SIDECAR_DIR / "ui.html"
             html = ui_path.read_text(encoding="utf-8")
             token = (
-                (params.get("token") or [None])[0]
+                _first_param(params, "token")
                 or (self.headers.get("X-Sidecar-Token") or "").strip()
                 or None
             )
             conv_id = (
-                (params.get("conversationId") or params.get("conversation_id") or [None])[0]
+                _first_param(params, "conversationId", "conversation_id")
                 or os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
             )
             html = _inject_sidecar_query_params(html, token, conv_id)
@@ -1288,8 +1298,8 @@ class SidecarRequestHandler(SimpleHTTPRequestHandler):
                 return
 
             if route == "/api/notebooks":
-                query = (params.get("query") or [None])[0]
-                raw_page_size = (params.get("page_size") or ["50"])[0]
+                query = _first_param(params, "query")
+                raw_page_size = _first_param(params, "page_size") or "50"
                 try:
                     page_size = int(raw_page_size)
                 except ValueError:
@@ -1316,7 +1326,7 @@ class SidecarRequestHandler(SimpleHTTPRequestHandler):
                 return
 
             if route == "/api/notebook":
-                notebook_id = (params.get("id") or params.get("notebook_id") or [None])[0]
+                notebook_id = _first_param(params, "id", "notebook_id")
                 data = asyncio.run(
                     api_get_notebook(
                         notebook_id=notebook_id,
@@ -1328,8 +1338,8 @@ class SidecarRequestHandler(SimpleHTTPRequestHandler):
                 return
 
             if route == "/api/artifacts":
-                notebook_id = (params.get("id") or params.get("notebook_id") or [None])[0]
-                artifact_type = (params.get("artifact_type") or params.get("type") or [None])[0]
+                notebook_id = _first_param(params, "id", "notebook_id")
+                artifact_type = _first_param(params, "artifact_type", "type")
                 try:
                     data = asyncio.run(
                         api_list_artifacts(

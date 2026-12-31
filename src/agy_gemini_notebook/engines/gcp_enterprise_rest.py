@@ -538,10 +538,10 @@ class GcpNotebookEnterpriseClient:
         else:
             nb_data = await self.get_notebook(clean_nb)
             for raw_src in nb_data.get("sources") or []:
-                sid = _extract_enterprise_source_id(raw_src)
-                if sid and sid not in seen:
-                    seen.add(sid)
-                    resolved_source_ids.append(sid)
+                extracted_sid = _extract_enterprise_source_id(raw_src)
+                if extracted_sid and extracted_sid not in seen:
+                    seen.add(extracted_sid)
+                    resolved_source_ids.append(extracted_sid)
             if not resolved_source_ids:
                 raise ValueError(
                     f"Notebook {clean_nb!r} has no ingested sources for `interactSources`."

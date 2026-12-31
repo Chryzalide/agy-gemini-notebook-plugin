@@ -555,7 +555,7 @@ def _install_antigravity_user_symlink(
 
     try:
         plugins_dir.mkdir(parents=True, exist_ok=True)
-        plugin_link.symlink_to(checkout_root)
+        plugin_link.symlink_to(checkout_root, target_is_directory=True)
         action = "created"
     except OSError as exc:
         action = f"skipped ({exc})"
@@ -733,8 +733,8 @@ def install_harness(
     ws_root: Path | None = None
     if scope == "workspace":
         ws_root = resolve_workspace_dir(workspace_dir)
-        if ws_root == Path("/"):
-            raise ValueError("Refusing to use filesystem root '/' as workspace directory.")
+        if ws_root == Path(ws_root.anchor):
+            raise ValueError(f"Refusing to use filesystem root {str(ws_root)!r} as workspace directory.")
 
     if target == "all":
         results = [

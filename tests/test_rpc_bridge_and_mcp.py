@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -831,15 +833,25 @@ async def test_rpc_bridge_login_modes_never_use_playwright(
 
 @pytest.mark.asyncio
 async def test_mcp_stdio_server_handshake() -> None:
-    """Verify the portable `scripts/run_mcp.sh` launcher over live MCP stdio JSON-RPC."""
+    """Verify the portable MCP server launcher over live MCP stdio JSON-RPC."""
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
     repo_root = Path(__file__).resolve().parent.parent
-    params = StdioServerParameters(
-        command="bash",
-        args=[str(repo_root / "scripts" / "run_mcp.sh")],
-    )
+    if os.name == "nt":
+        win_exe = Path(sys.executable).resolve().parent / "agy-gemini-notebook-mcp.exe"
+        if win_exe.is_file():
+            params = StdioServerParameters(command=str(win_exe), args=[])
+        else:
+            params = StdioServerParameters(
+                command=sys.executable,
+                args=["-m", "agy_gemini_notebook.mcp_server"],
+            )
+    else:
+        params = StdioServerParameters(
+            command="bash",
+            args=[str(repo_root / "scripts" / "run_mcp.sh")],
+        )
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
         init = await session.initialize()
         assert init.server_info.name == "gemini_notebook_mcp"

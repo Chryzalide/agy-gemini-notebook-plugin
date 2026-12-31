@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -538,6 +539,30 @@ def updated_binding(
     )
 
 
+def _run_gcloud_sync(args: list[str], timeout: int = 10) -> subprocess.CompletedProcess[str]:
+    """Run `gcloud`, falling back to `shutil.which` on Windows for `.cmd` launchers."""
+    try:
+        return subprocess.run(
+            ["gcloud", *args],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=timeout,
+        )
+    except FileNotFoundError:
+        if os.name == "nt":
+            which_gcloud = shutil.which("gcloud")
+            if which_gcloud:
+                return subprocess.run(
+                    [which_gcloud, *args],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    timeout=timeout,
+                )
+        raise
+
+
 class PluginConfig(BaseModel):
     """Global configuration resolved from environment variables and workspace files."""
 
@@ -603,13 +628,7 @@ class PluginConfig(BaseModel):
                 return str(cached_tok)
 
         try:
-            result = subprocess.run(
-                ["gcloud", "auth", "print-access-token"],
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=10,
-            )
+            result = _run_gcloud_sync(["auth", "print-access-token"], timeout=10)
             token = result.stdout.strip()
             if not token:
                 raise ValueError("Empty token returned by gcloud.")
@@ -639,11 +658,8 @@ class PluginConfig(BaseModel):
                 return str(cached_tok)
 
         try:
-            result = subprocess.run(
-                ["gcloud", "auth", "application-default", "print-access-token"],
-                capture_output=True,
-                text=True,
-                check=True,
+            result = _run_gcloud_sync(
+                ["auth", "application-default", "print-access-token"],
                 timeout=10,
             )
             token = result.stdout.strip()
@@ -679,7 +695,7 @@ def resolve_workspace_dir(workspace_dir: str | Path | None = None) -> Path:
     cwd = Path.cwd().resolve()
     home = Path.home().resolve()
     for candidate in (cwd, *cwd.parents):
-        if candidate != cwd and candidate in (home, Path("/")):
+        if candidate != cwd and candidate in (home, Path(candidate.anchor)):
             break
         if (candidate / ".agents" / "notebook.json").is_file():
             return candidate
@@ -691,8 +707,8 @@ def resolve_workspace_dir(workspace_dir: str | Path | None = None) -> Path:
 def get_binding_path(workspace_dir: str | Path | None = None) -> Path:
     """Return the path to `.agents/notebook.json` inside the target workspace."""
     base = resolve_workspace_dir(workspace_dir)
-    if base == Path("/"):
-        raise ValueError("Refusing to use filesystem root '/' as workspace directory.")
+    if base == Path(base.anchor):
+        raise ValueError(f"Refusing to use filesystem root {str(base)!r} as workspace directory.")
     return base / ".agents" / "notebook.json"
 
 
@@ -760,8 +776,8 @@ def compute_file_sha256(path: Path) -> str:
 def get_sync_ledger_path(workspace_dir: str | Path | None = None) -> Path:
     """Return the path to `.agents/notebook_sync.json` inside the target workspace."""
     base = resolve_workspace_dir(workspace_dir)
-    if base == Path("/"):
-        raise ValueError("Refusing to use filesystem root '/' as workspace directory.")
+    if base == Path(base.anchor):
+        raise ValueError(f"Refusing to use filesystem root {str(base)!r} as workspace directory.")
     return base / ".agents" / "notebook_sync.json"
 
 

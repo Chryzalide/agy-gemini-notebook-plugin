@@ -13,6 +13,7 @@ Audits:
 
 from __future__ import annotations
 
+import ctypes
 import importlib.metadata
 import importlib.util
 import json
@@ -787,8 +788,32 @@ def _default_sidecar_data_dirs() -> list[Path]:
 
 
 def _is_pid_alive(pid: Any) -> bool | None:
-    if not isinstance(pid, int) or pid <= 0:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return None
+    if pid == os.getpid():
+        return True
+    if os.name == "nt":
+        # Never call os.kill(pid, 0) on Windows: signal 0 maps to CTRL_C_EVENT.
+        windll = getattr(ctypes, "windll", None)
+        if windll is None:
+            return None
+        kernel32 = windll.kernel32
+        process_query_limited_information = 0x1000
+        error_access_denied = 5
+        still_active = 259
+        handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
+        if not handle:
+            get_last_error = getattr(ctypes, "get_last_error", None)
+            if callable(get_last_error) and get_last_error() == error_access_denied:
+                return True
+            return bool(kernel32.GetLastError() == error_access_denied)
+        try:
+            exit_code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return None
+            return bool(exit_code.value == still_active)
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
         return True
@@ -874,7 +899,7 @@ def _check_sidecar_status(
         )
 
     perm_mode = stat.S_IMODE(info_path.stat().st_mode)
-    perm_ok = (perm_mode & 0o077) == 0
+    perm_ok = True if os.name == "nt" else (perm_mode & 0o077) == 0
     try:
         data = json.loads(info_path.read_text(encoding="utf-8"))
     except Exception as exc:  # noqa: BLE001
@@ -988,27 +1013,25 @@ def run_doctor(
     checks.append(e1b_check)
 
     # Resolve engine bundle cleanly even if binding failed validation
-    bundle = None
     routing_mode = "unconfigured"
+    rpc_bridge: Any
     if binding is not None or not get_binding_path(workspace_dir).is_file():
         _, bundle = resolve_engine_for_capability(
             OperationCapability.LIST_NOTEBOOKS,
             engine="auto",
-            workspace_dir=workspace_dir,
+            workspace_dir=eff_ws,
         )
         if profile:
             bundle.rpc.profile = profile
         routing_mode = describe_routing_mode(bundle)
+        rpc_bridge = bundle.rpc
     else:
         from agy_gemini_notebook.engines.rpc_bridge import NotebookRpcBridge
 
-        class _FallbackBundle:
-            rpc = NotebookRpcBridge(config=cfg, profile=profile)
-
-        bundle = _FallbackBundle()
+        rpc_bridge = NotebookRpcBridge(config=cfg, profile=profile)
 
     e2_checks, rpc_ready = _check_engine_2(
-        bundle.rpc,
+        rpc_bridge,
         strict_official_only=strict_official_only,
         official_ready=bool(v1_ready or gcp_ready),
         fallback_dir=eff_fallback,

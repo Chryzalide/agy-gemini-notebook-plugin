@@ -15,6 +15,7 @@ import asyncio
 import mimetypes
 import os
 import re
+import shutil
 import sys
 import time
 from contextlib import suppress
@@ -655,6 +656,18 @@ async def _drain_stream_to_prompt(
                 prompt_stream.flush()
 
 
+async def _spawn_gcloud_async(*args: str, **kwargs: Any) -> asyncio.subprocess.Process:
+    """Spawn `gcloud` asynchronously, falling back to `shutil.which` on Windows for `.cmd`."""
+    try:
+        return await asyncio.create_subprocess_exec("gcloud", *args, **kwargs)
+    except FileNotFoundError:
+        if os.name == "nt":
+            which_gcloud = shutil.which("gcloud")
+            if which_gcloud:
+                return await asyncio.create_subprocess_exec(which_gcloud, *args, **kwargs)
+        raise
+
+
 async def official_api_login(
     project_id: str | None = None,
     no_launch_browser: bool = False,
@@ -669,8 +682,7 @@ async def official_api_login(
 
     service_enabled: bool | None = None
     if effective_project and enable_service:
-        proc_enable = await asyncio.create_subprocess_exec(
-            "gcloud",
+        proc_enable = await _spawn_gcloud_async(
             "services",
             "enable",
             "notebook.googleapis.com",
@@ -682,15 +694,14 @@ async def official_api_login(
         await proc_enable.communicate()
         service_enabled = proc_enable.returncode == 0
 
-    cmd = [
-        "gcloud",
+    gcloud_args = [
         "auth",
         "application-default",
         "login",
         f"--scopes={NOTEBOOK_OAUTH_SCOPES}",
     ]
     if no_launch_browser:
-        cmd.append("--no-launch-browser")
+        gcloud_args.append("--no-launch-browser")
 
     oauth_url: str | None = None
     is_interactive = False
@@ -707,8 +718,8 @@ async def official_api_login(
             )
         )
         sub_env = {**os.environ, "PYTHONUNBUFFERED": "1"}
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
+        proc = await _spawn_gcloud_async(
+            *gcloud_args,
             stdin=None if is_interactive else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -729,8 +740,8 @@ async def official_api_login(
             stdout_b = b"".join(out_chunks)
             stderr_b = b"".join(err_chunks)
     else:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
+        proc = await _spawn_gcloud_async(
+            *gcloud_args,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )

@@ -30,7 +30,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 echo "======================================================================"
-echo " 📓 Gemini Notebook by Chryzalide — Setup Workflow (v1.9.0)"
+echo " 📓 Gemini Notebook by Chryzalide — Setup Workflow (v1.10.0)"
 echo "======================================================================"
 echo ""
 
@@ -91,11 +91,11 @@ else
     if [[ "${CHECK_ONLY}" -eq 0 ]]; then
         echo "  → Installing 'notebooklm-py[cookies]' into ${PLUGIN_DIR}/.venv..."
         if command -v uv >/dev/null 2>&1; then
-            uv pip install --python "${VENV_PY}" "notebooklm-py[cookies]>=0.1.0"
+            uv pip install --python "${VENV_PY}" "notebooklm-py[cookies]>=0.8.5"
         elif [[ -x "${HOME}/.local/bin/uv" ]]; then
-            "${HOME}/.local/bin/uv" pip install --python "${VENV_PY}" "notebooklm-py[cookies]>=0.1.0"
+            "${HOME}/.local/bin/uv" pip install --python "${VENV_PY}" "notebooklm-py[cookies]>=0.8.5"
         else
-            "${VENV_PY}" -m pip install "notebooklm-py[cookies]>=0.1.0"
+            "${VENV_PY}" -m pip install "notebooklm-py[cookies]>=0.8.5"
         fi
         echo "  ✓ Browser session importer ready"
     else

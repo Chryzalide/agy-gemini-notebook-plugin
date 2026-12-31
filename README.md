@@ -1,6 +1,6 @@
 # 📓 Gemini Notebook by Chryzalide (`agy-gemini-notebook-plugin`)
 
-![Version](https://img.shields.io/badge/version-v1.9.0-blue)
+![Version](https://img.shields.io/badge/version-v1.10.0-blue)
 [![PyPI](https://img.shields.io/pypi/v/agy-gemini-notebook-plugin?color=3776AB&logo=pypi&logoColor=white)](https://pypi.org/project/agy-gemini-notebook-plugin/)
 [![CI](https://github.com/Chryzalide/agy-gemini-notebook-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/Chryzalide/agy-gemini-notebook-plugin/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)
@@ -40,7 +40,7 @@ Google's official `notebook.googleapis.com` Public Preview is a welcome step for
 
 ### Why Official-First, Workspace-Bound & 24 Consolidated Tools?
 
-| Capability / Dimension | Official Google API & Remote MCP (`notebook.googleapis.com`) | Typical Unofficial RPC-Only MCP Wrappers | **Gemini Notebook by Chryzalide (`v1.9.0`)** |
+| Capability / Dimension | Official Google API & Remote MCP (`notebook.googleapis.com`) | Typical Unofficial RPC-Only MCP Wrappers | **Gemini Notebook by Chryzalide (`v1.10.0`)** |
 | :--- | :--- | :--- | :--- |
 | **API Compliance & Strict Mode** | 100% official `v1` preview (no local MCP file upload) | Unofficial `batchexecute` RPCs only | **Official-First Tri-Engine** (`v1` + `v1alpha` + optional `NOTEBOOK_STRICT_OFFICIAL_ONLY=1`) |
 | **Account Coverage** | Personal Google Accounts only | Personal consumer accounts (`notebooklm.google.com`) | **Both Personal & Workspace/Enterprise** (`GCP_PROJECT_ID` + `GCP_PROJECT_NUMBER`) |
@@ -462,7 +462,24 @@ agy-gemini-notebook artifacts revise-slide <artifact_id> --slide-index 0 --promp
 
 ## 📦 Versioning & Changelog
 
-This project follows strict, transparent versioning. **Every version update and change made to the repository must be documented, explained, and recorded in this section of `README.md`** (and kept synchronized across `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`).
+This project follows strict, transparent versioning. **Every version update and change made to the repository must be documented, explained, and recorded in this section of `README.md`.** `pyproject.toml` derives the Python package version dynamically from `src/agy_gemini_notebook/__init__.py` via Hatchling (`[tool.hatch.version]`), and `python3 -m agy_gemini_notebook._release verify-parity` automatically enforces exact parity across `__init__.py`, `pyproject.toml`, `plugin.json`, `scripts/setup.sh`, `sidecars/notebook_context_panel/ui.html`, and the `README.md` version badge alongside `uv.lock` metadata coherence.
+
+### `v1.10.0` (2026-12-31) — Reproducible `uv.lock`, Static Typing (`mypy`), Coverage Gate, Cross-OS CI Matrix, Single Version Source & Automated GitHub Releases
+
+- **Reproducible `uv.lock` & Tightened Minimum Dependency Bounds (`pyproject.toml`, `uv.lock`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`)**:
+  - **Why**: Previously, the repository had no committed lockfile, CI ran unlocked `uv sync --all-extras`, and minimum bounds in `pyproject.toml` (`mcp>=1.2.0`, `notebooklm-py>=0.1.0`, etc.) were older than the APIs actually imported (`ToolAnnotations`, `FastMCP`/`MCPServer`, `sharing.add_user`, chat/Drive APIs, and `rookie-cookies`).
+  - **How**: Tightened minimum bounds to realistic floors (`hatchling>=1.25.0`, `mcp>=1.8.0`, `httpx>=0.28.0`, `pydantic>=2.11.0`, `notebooklm-py[cookies]>=0.8.5`, `keyring>=25.6.0`, plus `mypy>=1.15.0`, `pytest>=8.3.0`, `pytest-asyncio>=0.25.0`, `pytest-cov>=6.0.0`, `ruff>=0.11.0` in `dev`), generated and tracked a cross-platform `uv.lock` (included in `sdist`), and switched both CI and release workflows to `uv sync --locked --all-extras` with `cache-dependency-glob: "uv.lock"`.
+- **Static Typing (`mypy`), PEP 561 Marker & Coverage Gate (`pyproject.toml`, `src/agy_gemini_notebook/py.typed`, `.gitignore`)**:
+  - **Why**: Ensuring strict type correctness and preventing silent test-coverage regressions across the Tri-Engine clients, MCP server, CLI, and Sidecar HTTP server requires automated static and coverage gates.
+  - **How**: Added `src/agy_gemini_notebook/py.typed` (included in the wheel), configured `[tool.mypy]` (`python_version = "3.11"`, `disallow_untyped_defs = true`, `strict_equality = true`, `warn_unused_ignores = true`, intentionally avoiding `warn_unreachable` so cross-OS branches remain valid across runners) covering `src/agy_gemini_notebook` and `sidecars/notebook_context_panel/server.py` with **0 errors**, configured `[tool.coverage.run]` / `[tool.coverage.report]` with `fail_under = 85`, and ignored `.mypy_cache/`, `.coverage*`, `coverage.xml`, and `htmlcov/` in `.gitignore`.
+- **Cross-OS CI Matrix & Windows/macOS Portability (`ci.yml`, `src/agy_gemini_notebook/`, `sidecars/notebook_context_panel/server.py`, `tests/`)**:
+  - **Why**: Running CI solely on Linux left Windows and macOS edge cases untested—most critically `os.kill(pid, 0)` on Windows (where signal `0` maps to `CTRL_C_EVENT`), POSIX `0600`/`0700` permission checks on NTFS, drive-root anchors (`C:\`), `.cmd` `gcloud` launcher resolution, `os.pathsep`, `target_is_directory=True` symlinks, and missing Node.js skips for `tests/panel_harness.js`.
+  - **How**: Expanded `.github/workflows/ci.yml` to a 5-job matrix (`ubuntu-latest` on Python `3.11`, `3.12`, `3.13`; `macos-latest` and `windows-latest` on Python `3.12`) with `actions/setup-node@v6` (`node-version: "24"`) so `panel_harness.js` executes everywhere with zero skips. Fixed NTFS handling (`ntfs_acl`) in `auth_store.py`, Windows `OpenProcess`/`GetExitCodeProcess` liveness checks in `doctor.py`, anchor-aware root checks and Windows `shutil.which("gcloud")` fallbacks in `config.py`/`google_notebook_v1.py`/`rpc_bridge.py`, `.venv/Scripts/python.exe` resolution, POSIX-normalized relative paths in `server.py`, and cross-OS test helpers (including `os.name == "nt"` stdio handshake via the Python entrypoint).
+- **Single Source of Version Truth & Automated GitHub Releases (`pyproject.toml`, `src/agy_gemini_notebook/_release.py`, `.github/workflows/release.yml`)**:
+  - **Why**: Maintaining a static version string in both `pyproject.toml` and `__init__.py` risked drift, and tagged releases previously published only to PyPI without creating a corresponding GitHub Release with changelog notes and attached distribution artifacts.
+  - **How**: Switched `pyproject.toml` to `dynamic = ["version"]` with `[tool.hatch.version] path = "src/agy_gemini_notebook/__init__.py"`, added the stdlib `src/agy_gemini_notebook/_release.py` CLI (`verify-parity` across `__init__.py`, `pyproject.toml`, `plugin.json`, `scripts/setup.sh`, `sidecars/notebook_context_panel/ui.html`, and the `README.md` badge alongside `uv.lock` metadata coherence; plus `release-notes` extraction of the matching `### \`vX.Y.Z\`` section from `README.md`), audited `py.typed` in the wheel and `uv.lock` in the sdist, and added the `github-release` job in `.github/workflows/release.yml` to publish or update the GitHub Release with extracted notes and attached `dist/*.whl` / `dist/*.tar.gz` files after PyPI OIDC Trusted Publishing succeeds.
+- **Lot 10 Regression Test Suite (`tests/test_lot10_packaging_typing_and_ci.py`, `tests/test_lot4_harness_ai_and_packaging.py`)**:
+  - **Why & How**: Added dedicated regression tests verifying `uv.lock` TOML structure/version/hygiene (no local paths), dynamic Hatch version resolution, parity mismatch detection across every surface, `extract_release_notes()` and CLI behavior, `[tool.mypy]` and `[tool.coverage.report]` gates, cross-OS CI and GitHub Release workflow contracts, and simulated Windows `auth_store`/`doctor` behavior—while keeping exactly `24` consolidated MCP tools with `ToolAnnotations`.
 
 ### `v1.9.0` (2026-12-31) — MCP Tool Annotations, Progress Notifications, Safe Output Size Limits & Enterprise `interactSources` (`v1alpha`)
 

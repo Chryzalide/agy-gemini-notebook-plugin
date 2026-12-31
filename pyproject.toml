@@ -1,10 +1,10 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.25.0"]
 build-backend = "hatchling.build"
 
 [project]
 name = "agy-gemini-notebook-plugin"
-version = "1.9.0"
+dynamic = ["version"]
 description = "Open-source Tri-Engine Official-First MCP server, CLI, and multi-harness plugin (Antigravity 2, VS Code, Cursor, Claude Code, Codex) for Gemini Notebooks (NotebookLM & NotebookLM Enterprise)"
 readme = "README.md"
 license = { text = "MIT" }
@@ -40,9 +40,9 @@ classifiers = [
   "Topic :: Utilities",
 ]
 dependencies = [
-  "mcp>=1.2.0",
-  "httpx>=0.27.0",
-  "pydantic>=2.7.0",
+  "mcp>=1.8.0",
+  "httpx>=0.28.0",
+  "pydantic>=2.11.0",
 ]
 
 [project.urls]
@@ -55,24 +55,29 @@ Author = "https://souryan-auge.fr/"
 
 [project.optional-dependencies]
 rpc = [
-  "notebooklm-py[cookies]>=0.1.0",
+  "notebooklm-py[cookies]>=0.8.5",
 ]
 keyring = [
-  "keyring>=25.0.0",
+  "keyring>=25.6.0",
 ]
 all = [
-  "notebooklm-py[cookies]>=0.1.0",
-  "keyring>=25.0.0",
+  "notebooklm-py[cookies]>=0.8.5",
+  "keyring>=25.6.0",
 ]
 dev = [
-  "pytest>=8.0.0",
-  "pytest-asyncio>=0.23.0",
-  "ruff>=0.5.0",
+  "mypy>=1.15.0",
+  "pytest>=8.3.0",
+  "pytest-asyncio>=0.25.0",
+  "pytest-cov>=6.0.0",
+  "ruff>=0.11.0",
 ]
 
 [project.scripts]
 agy-gemini-notebook-mcp = "agy_gemini_notebook.mcp_server:main"
 agy-gemini-notebook = "agy_gemini_notebook.cli:main"
+
+[tool.hatch.version]
+path = "src/agy_gemini_notebook/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agy_gemini_notebook"]
@@ -92,12 +97,17 @@ include = [
   "/plugin.json",
   "/mcp_config.json",
   "/pyproject.toml",
+  "/uv.lock",
   "/README.md",
   "/LICENSE",
 ]
 exclude = [
   "/.agents",
   "/.notebooklm-auth",
+  "/.mypy_cache",
+  "/.coverage",
+  "/coverage.xml",
+  "/htmlcov",
   "/**/__pycache__",
   "/**/*.pyc",
   "/**/server_info.json",
@@ -107,3 +117,33 @@ exclude = [
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+
+[tool.mypy]
+python_version = "3.11"
+mypy_path = ["src"]
+explicit_package_bases = true
+files = ["src/agy_gemini_notebook", "sidecars/notebook_context_panel/server.py"]
+check_untyped_defs = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+strict_equality = true
+pretty = true
+
+[tool.coverage.run]
+source = ["agy_gemini_notebook"]
+branch = false
+
+[tool.coverage.report]
+fail_under = 85
+show_missing = true
+exclude_lines = [
+  "pragma: no cover",
+  "if TYPE_CHECKING:",
+  'if __name__ == "__main__":',
+]
+
+[tool.pytest.ini_options]
+asyncio_default_fixture_loop_scope = "function"

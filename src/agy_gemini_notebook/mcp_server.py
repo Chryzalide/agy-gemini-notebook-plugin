@@ -30,8 +30,28 @@ try:
     from mcp.server.mcpserver import Context
     from mcp.server.mcpserver import MCPServer as FastMCP
 except ImportError:
-    from mcp.server.fastmcp import Context, FastMCP  # type: ignore[no-redef]
+    from mcp.server.fastmcp import Context, FastMCP  # type: ignore[attr-defined,no-redef]
 from mcp.types import ToolAnnotations
+
+
+def _tool_annotations(
+    *,
+    title: str,
+    read_only_hint: bool,
+    destructive_hint: bool,
+    idempotent_hint: bool,
+    open_world_hint: bool,
+) -> ToolAnnotations:
+    """Build MCP `ToolAnnotations` compatible with both `mcp` 1.x and 2.x."""
+    return ToolAnnotations.model_validate(
+        {
+            "title": title,
+            "readOnlyHint": read_only_hint,
+            "destructiveHint": destructive_hint,
+            "idempotentHint": idempotent_hint,
+            "openWorldHint": open_world_hint,
+        }
+    )
 
 from agy_gemini_notebook.auth_store import (
     KEYRING_SERVICE_NAME,
@@ -760,12 +780,12 @@ async def _resolve_notebook_target_async(
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="Check Notebook Workspace & Auth Status",
-        readOnlyHint=True,
-        destructiveHint=False,
-        idempotentHint=True,
-        openWorldHint=False,
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
     )
 )
 async def notebook_status(workspace_dir: str | None = None) -> dict[str, Any]:
@@ -814,12 +834,12 @@ async def notebook_status(workspace_dir: str | None = None) -> dict[str, Any]:
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="Authenticate Gemini Notebook Engines",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=False,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
     )
 )
 async def notebook_login(
@@ -869,12 +889,12 @@ async def notebook_login(
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="Attach Notebook to Workspace",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=True,
-        openWorldHint=False,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
     )
 )
 async def notebook_attach(
@@ -936,12 +956,12 @@ async def notebook_attach(
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="Invoke Gemini Notebook",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=False,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
     )
 )
 async def notebook_invoke(
@@ -1013,12 +1033,12 @@ async def notebook_invoke(
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="List Gemini Notebooks",
-        readOnlyHint=True,
-        destructiveHint=False,
-        idempotentHint=True,
-        openWorldHint=True,
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=True,
     )
 )
 async def notebook_list(
@@ -1038,12 +1058,12 @@ async def notebook_list(
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="Get Gemini Notebook Details & Sources",
-        readOnlyHint=True,
-        destructiveHint=False,
-        idempotentHint=True,
-        openWorldHint=True,
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=True,
     )
 )
 async def notebook_get(
@@ -1081,12 +1101,12 @@ async def notebook_get(
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="Create Gemini Notebook",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=False,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
     )
 )
 async def notebook_create(
@@ -1153,12 +1173,12 @@ async def notebook_create(
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="Delete Gemini Notebooks",
-        readOnlyHint=False,
-        destructiveHint=True,
-        idempotentHint=False,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=True,
     )
 )
 async def notebook_delete(
@@ -1231,12 +1251,12 @@ async def notebook_delete(
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="Rename Gemini Notebook",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=True,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=True,
     )
 )
 async def notebook_rename(
@@ -1276,12 +1296,12 @@ async def notebook_rename(
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="Share Gemini Notebook",
-        readOnlyHint=False,
-        destructiveHint=True,
-        idempotentHint=True,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=True,
+        open_world_hint=True,
     )
 )
 async def notebook_share(
@@ -1375,12 +1395,12 @@ async def notebook_share(
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="Sync Workspace Files to Notebook",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=True,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=True,
     )
 )
 async def notebook_sync_files(
@@ -1506,12 +1526,12 @@ async def notebook_sync_files(
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="Add Source to Notebook",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=False,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
     )
 )
 async def notebook_add_source(
@@ -1614,12 +1634,12 @@ async def notebook_add_source(
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="Delete Notebook Sources",
-        readOnlyHint=False,
-        destructiveHint=True,
-        idempotentHint=False,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=True,
     )
 )
 async def notebook_delete_sources(
@@ -1684,12 +1704,12 @@ async def notebook_delete_sources(
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="Search Gemini Notebook Passages",
-        readOnlyHint=True,
-        destructiveHint=False,
-        idempotentHint=True,
-        openWorldHint=True,
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=True,
     )
 )
 async def notebook_search_sources(
@@ -1737,12 +1757,12 @@ async def notebook_search_sources(
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="Get Source Full Text",
-        readOnlyHint=True,
-        destructiveHint=False,
-        idempotentHint=True,
-        openWorldHint=True,
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=True,
     )
 )
 async def notebook_get_source_text(
@@ -1907,12 +1927,12 @@ async def _execute_single_notebook_query(
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="Query Gemini Notebook",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=False,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
     )
 )
 async def notebook_query(
@@ -2083,12 +2103,12 @@ async def notebook_query(
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="Run Autonomous Notebook Research",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=False,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
     )
 )
 async def notebook_research(
@@ -2178,12 +2198,12 @@ async def notebook_research(
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="Check or Import Research Status",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=False,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
     )
 )
 async def notebook_research_status(
@@ -2248,12 +2268,12 @@ async def notebook_research_status(
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="Create Audio Overview",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=False,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
     )
 )
 async def notebook_create_audio(
@@ -2316,12 +2336,12 @@ async def notebook_create_audio(
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="Generate Studio Artifact",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=False,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
     )
 )
 async def notebook_generate_artifact(
@@ -2373,12 +2393,12 @@ async def notebook_generate_artifact(
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="Manage Studio Artifacts",
-        readOnlyHint=False,
-        destructiveHint=True,
-        idempotentHint=False,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=True,
     )
 )
 async def notebook_artifacts(
@@ -2514,12 +2534,12 @@ async def notebook_artifacts(
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="Manage Notebook Notes",
-        readOnlyHint=False,
-        destructiveHint=True,
-        idempotentHint=False,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=True,
     )
 )
 async def notebook_notes(
@@ -2571,12 +2591,12 @@ async def notebook_notes(
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="Manage Notebook Chat & Transcripts",
-        readOnlyHint=False,
-        destructiveHint=True,
-        idempotentHint=False,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=True,
     )
 )
 async def notebook_chat(
@@ -2697,12 +2717,12 @@ async def notebook_chat(
 
 
 @mcp.tool(
-    annotations=ToolAnnotations(
+    annotations=_tool_annotations(
         title="Sync Google Drive Sources",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=True,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=True,
     )
 )
 async def notebook_sync_drive(

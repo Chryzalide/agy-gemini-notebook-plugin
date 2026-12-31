@@ -353,8 +353,9 @@ def inspect_session_expiry(
 
 def secure_storage_permissions(storage_file: Path, base_dir: Path | None = None) -> None:
     """Enforce owner-only directory (`0o700`) and file (`0o600`) permissions on session cookie storage."""
+    if os.name == "nt":
+        return
     home = Path.home().resolve()
-    root = Path("/")
     dirs_to_secure: list[Path] = []
     if base_dir is not None:
         dirs_to_secure.extend([base_dir, base_dir / "profiles"])
@@ -363,7 +364,7 @@ def secure_storage_permissions(storage_file: Path, base_dir: Path | None = None)
     for d in dirs_to_secure:
         with suppress(OSError):
             resolved = d.resolve()
-            if resolved in (home, root):
+            if resolved in (home, Path(resolved.anchor)):
                 continue
             if d.is_dir():
                 os.chmod(d, 0o700)
@@ -383,8 +384,22 @@ def check_storage_permissions(storage_file: Path) -> dict[str, Any]:
             "file_secure": False,
             "dir_mode": None,
             "dir_secure": False,
+            "posix_permissions_supported": os.name != "nt",
             "ok": False,
             "issues": [f"Storage file does not exist: {resolved}"],
+        }
+
+    if os.name == "nt":
+        return {
+            "path": str(resolved),
+            "exists": True,
+            "file_mode": "ntfs_acl",
+            "file_secure": True,
+            "dir_mode": "ntfs_acl",
+            "dir_secure": True,
+            "posix_permissions_supported": False,
+            "ok": True,
+            "issues": [],
         }
 
     issues: list[str] = []
@@ -398,7 +413,7 @@ def check_storage_permissions(storage_file: Path) -> dict[str, Any]:
 
     parent = resolved.parent
     home = Path.home().resolve()
-    if parent in (home, Path("/")):
+    if parent in (home, Path(parent.anchor)):
         dir_mode_str = f"{stat.S_IMODE(parent.stat().st_mode):04o}"
         dir_secure = True
     else:
@@ -417,6 +432,7 @@ def check_storage_permissions(storage_file: Path) -> dict[str, Any]:
         "file_secure": file_secure,
         "dir_mode": dir_mode_str,
         "dir_secure": dir_secure,
+        "posix_permissions_supported": True,
         "ok": file_secure and dir_secure,
         "issues": issues,
     }

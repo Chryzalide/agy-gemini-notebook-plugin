@@ -151,8 +151,9 @@ def test_ephemeral_storage_file_permissions_and_cleanup_on_success_and_error() -
         captured_dir = path.parent
         assert path.is_file()
         assert path.read_text(encoding="utf-8") == secret
-        assert stat.S_IMODE(path.stat().st_mode) == 0o600
-        assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+        if os.name != "nt":
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+            assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
         assert dict(os.environ) == env_before
 
     assert captured_file is not None and not captured_file.exists()
@@ -215,11 +216,11 @@ def test_migrate_to_keyring_and_back_to_file_roundtrip(
     assert st["file"]["has_file"] is False
     assert st["warnings"] == []
 
-    # Migrate back to file (removes keyring entry by default and writes 0600 file)
+    # Migrate back to file (removes keyring entry by default and writes 0600 file on POSIX)
     res_file = auth_store.migrate_to_file(profile="work")
     assert res_file["status"] == "migrated"
     assert res_file["backend"] == "file"
-    assert res_file["file_mode"] == "0600"
+    assert res_file["file_mode"] == ("ntfs_acl" if os.name == "nt" else "0600")
     assert res_file["permissions_ok"] is True
     assert res_file["keyring_entry_removed"] is True
     assert ("agy-gemini-notebook", "profile:work") not in store
@@ -227,8 +228,9 @@ def test_migrate_to_keyring_and_back_to_file_roundtrip(
     restored_path = Path(res_file["storage_path"])
     assert restored_path.is_file()
     assert json.loads(restored_path.read_text(encoding="utf-8")) == payload
-    assert stat.S_IMODE(restored_path.stat().st_mode) == 0o600
-    assert stat.S_IMODE(restored_path.parent.stat().st_mode) == 0o700
+    if os.name != "nt":
+        assert stat.S_IMODE(restored_path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(restored_path.parent.stat().st_mode) == 0o700
 
 
 def test_migrate_to_keyring_aborts_deletion_if_readback_fails(
@@ -282,8 +284,9 @@ async def test_rpc_bridge_open_client_keyring_concurrent_profiles_and_cleanup(
         nonlocal entered_count
         storage_path = Path(kwargs["path"])
         assert storage_path.is_file()
-        assert stat.S_IMODE(storage_path.stat().st_mode) == 0o600
-        assert stat.S_IMODE(storage_path.parent.stat().st_mode) == 0o700
+        if os.name != "nt":
+            assert stat.S_IMODE(storage_path.stat().st_mode) == 0o600
+            assert stat.S_IMODE(storage_path.parent.stat().st_mode) == 0o700
         content = json.loads(storage_path.read_text(encoding="utf-8"))
         observed.append({"path": storage_path, "dir": storage_path.parent, "content": content})
 
@@ -418,10 +421,16 @@ def test_doctor_healthy_full_stack_and_no_secret_leak(
     for fname in ("sidecar.json", "server.py", "ui.html"):
         (sidecar_dir / fname).write_text("{}", encoding="utf-8")
 
-    # Create valid Antigravity 2 plugin symlink
+    # Create valid Antigravity 2 plugin symlink (copy directory if Windows lacks symlink privilege)
+    import shutil
+
     plugins_dir = tmp_path / "agy_plugins"
     plugins_dir.mkdir(parents=True)
-    (plugins_dir / "gemini-notebook").symlink_to(fake_root)
+    link_target = plugins_dir / "gemini-notebook"
+    try:
+        link_target.symlink_to(fake_root, target_is_directory=True)
+    except OSError:
+        shutil.copytree(fake_root, link_target)
 
     # Create valid workspace binding
     ws_dir = tmp_path / "workspace"
@@ -519,10 +528,14 @@ def test_doctor_detects_insecure_permissions_broken_symlink_invalid_binding_and_
     os.chmod(bad_file, 0o644)
     monkeypatch.setenv("NOTEBOOKLM_HOME", str(nlm_home))
 
-    # Broken Antigravity symlink
+    # Broken Antigravity symlink (or directory missing plugin.json if Windows lacks symlink privilege)
     plugins_dir = tmp_path / "agy_plugins"
     plugins_dir.mkdir()
-    (plugins_dir / "gemini-notebook").symlink_to(tmp_path / "does-not-exist")
+    bad_link = plugins_dir / "gemini-notebook"
+    try:
+        bad_link.symlink_to(tmp_path / "does-not-exist", target_is_directory=True)
+    except OSError:
+        bad_link.mkdir()
 
     # Invalid workspace binding JSON
     ws_dir = tmp_path / "workspace"
@@ -562,14 +575,20 @@ def test_doctor_detects_insecure_permissions_broken_symlink_invalid_binding_and_
     )
     assert by_id["engine_2.session"]["status"] == "info"
     assert "strict_official_only=True" in by_id["engine_2.session"]["summary"]
-    assert by_id["engine_2.permissions"]["status"] == "fail"
+    if os.name != "nt":
+        assert by_id["engine_2.permissions"]["status"] == "fail"
+    else:
+        assert by_id["engine_2.permissions"]["status"] == "pass"
     assert by_id["workspace.binding"]["status"] == "fail"
     assert by_id["antigravity.plugin_symlink"]["status"] == "fail"
     assert by_id["sidecar.status"]["status"] == "warn"
 
     human = doctor_mod.format_doctor_human(report)
     assert "Overall Status: UNHEALTHY" in human
-    assert "[FAIL] engine_2.permissions" in human
+    if os.name != "nt":
+        assert "[FAIL] engine_2.permissions" in human
+    else:
+        assert "[FAIL] workspace.binding" in human
     assert "Fix:" in human
 
 

@@ -546,21 +546,22 @@ def test_sidecar_artifacts_endpoints_and_storage_badge_status(
     thread.start()
 
     try:
-        # 1. Storage metadata in /api/status for file 0600, insecure 0644, and keyring mode
+        # 1. Storage metadata in /api/status for file 0600 (or ntfs_acl), insecure 0644, and keyring mode
         code, st_ok = _http_json(f"{base_url}/api/status")
         assert code == 200
         assert st_ok["rpc_bridge"]["storage_backend"] == "file"
         assert st_ok["rpc_bridge"]["storage_permissions_ok"] is True
-        assert st_ok["rpc_bridge"]["storage_file_mode"] == "0600"
+        assert st_ok["rpc_bridge"]["storage_file_mode"] == ("ntfs_acl" if os.name == "nt" else "0600")
         assert st_ok["rpc_bridge"]["env_auth_json_set"] is False
         assert st_ok["rpc_bridge"]["keyring_service"] == "agy-gemini-notebook"
         assert st_ok["rpc_bridge"]["keyring_username"] == "profile:default"
 
-        os.chmod(storage_file, 0o644)
-        code, st_warn = _http_json(f"{base_url}/api/status")
-        assert code == 200
-        assert st_warn["rpc_bridge"]["storage_permissions_ok"] is False
-        assert st_warn["rpc_bridge"]["storage_file_mode"] == "0644"
+        if os.name != "nt":
+            os.chmod(storage_file, 0o644)
+            code, st_warn = _http_json(f"{base_url}/api/status")
+            assert code == 200
+            assert st_warn["rpc_bridge"]["storage_permissions_ok"] is False
+            assert st_warn["rpc_bridge"]["storage_file_mode"] == "0644"
 
         monkeypatch.setenv("NOTEBOOKLM_STORAGE_BACKEND", "keyring")
         code, st_kr = _http_json(f"{base_url}/api/status")
@@ -668,7 +669,12 @@ def test_sidecar_artifacts_security_token_origin_and_output_containment(
     ws_dir.mkdir()
     outside_dir = tmp_path / "outside"
     outside_dir.mkdir()
-    (ws_dir / "link_outside").symlink_to(outside_dir)
+    symlink_created = False
+    try:
+        (ws_dir / "link_outside").symlink_to(outside_dir, target_is_directory=True)
+        symlink_created = True
+    except OSError:
+        symlink_created = False
 
     server_mod = _load_server_module()
     mock_artifacts = AsyncMock()
@@ -748,14 +754,16 @@ def test_sidecar_artifacts_security_token_origin_and_output_containment(
         assert "outside the configured server workspace" in data["error"]
 
         # 4. Path traversal, symlink escape, and protected files -> 400 (and never call notebook_artifacts)
-        for bad_output in (
+        bad_outputs = [
             "../escape.pdf",
-            "link_outside/pwned.pdf",
             ".env",
             ".git/config",
             ".agents/notebook.json",
             "server_info.json",
-        ):
+        ]
+        if symlink_created:
+            bad_outputs.insert(1, "link_outside/pwned.pdf")
+        for bad_output in bad_outputs:
             code, data = _req(
                 "/api/artifacts/download",
                 method="POST",

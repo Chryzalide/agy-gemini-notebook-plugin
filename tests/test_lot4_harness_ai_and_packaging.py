@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import importlib.metadata
 import json
+import os
 import sys
 import tomllib
 from pathlib import Path
@@ -232,7 +234,7 @@ def test_install_harness_antigravity_user_checkout_and_wheel_modes(
     home_checkout = tmp_path / "home_checkout"
     home_checkout.mkdir()
 
-    # Checkout mode creates symlink and preserves existing foreign symlinks
+    # Checkout mode creates symlink (or skips cleanly when Windows lacks symlink privilege)
     res_checkout = hs.install_harness(
         target="antigravity",
         scope="user",
@@ -240,32 +242,33 @@ def test_install_harness_antigravity_user_checkout_and_wheel_modes(
         repo_root=REPO_ROOT,
     )
     link_path = home_checkout / ".gemini" / "config" / "plugins" / "gemini-notebook"
-    assert link_path.is_symlink()
-    assert link_path.resolve() == REPO_ROOT.resolve()
-    assert res_checkout["plugin_link"]["action"] == "created"
+    if not str(res_checkout["plugin_link"]["action"]).startswith("skipped ("):
+        assert link_path.is_symlink()
+        assert link_path.resolve() == REPO_ROOT.resolve()
+        assert res_checkout["plugin_link"]["action"] == "created"
 
-    # Re-run is idempotent
-    res_checkout2 = hs.install_harness(
-        target="antigravity",
-        scope="user",
-        home_dir=home_checkout,
-        repo_root=REPO_ROOT,
-    )
-    assert res_checkout2["plugin_link"]["action"] == "already_present"
+        # Re-run is idempotent
+        res_checkout2 = hs.install_harness(
+            target="antigravity",
+            scope="user",
+            home_dir=home_checkout,
+            repo_root=REPO_ROOT,
+        )
+        assert res_checkout2["plugin_link"]["action"] == "already_present"
 
-    # Foreign symlink is never overwritten
-    other_target = tmp_path / "other_plugin"
-    other_target.mkdir()
-    link_path.unlink()
-    link_path.symlink_to(other_target)
-    res_foreign = hs.install_harness(
-        target="antigravity",
-        scope="user",
-        home_dir=home_checkout,
-        repo_root=REPO_ROOT,
-    )
-    assert res_foreign["plugin_link"]["action"] == "skipped_existing_target"
-    assert link_path.resolve() == other_target.resolve()
+        # Foreign symlink is never overwritten
+        other_target = tmp_path / "other_plugin"
+        other_target.mkdir()
+        link_path.unlink()
+        link_path.symlink_to(other_target, target_is_directory=True)
+        res_foreign = hs.install_harness(
+            target="antigravity",
+            scope="user",
+            home_dir=home_checkout,
+            repo_root=REPO_ROOT,
+        )
+        assert res_foreign["plugin_link"]["action"] == "skipped_existing_target"
+        assert link_path.resolve() == other_target.resolve()
 
     # Wheel mode (no checkout root) writes ~/.gemini/antigravity/mcp_config.json + skill
     home_wheel = tmp_path / "home_wheel"
@@ -297,8 +300,11 @@ def test_install_harness_all_user_scope(tmp_path: Path, monkeypatch: pytest.Monk
     home_dir = tmp_path / "home"
     home_dir.mkdir()
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home_dir / ".config"))
+    monkeypatch.setenv("APPDATA", str(home_dir / "AppData" / "Roaming"))
     if sys.platform == "darwin":
         expected_vsc = home_dir / "Library" / "Application Support" / "Code" / "User" / "mcp.json"
+    elif os.name == "nt":
+        expected_vsc = home_dir / "AppData" / "Roaming" / "Code" / "User" / "mcp.json"
     else:
         expected_vsc = home_dir / ".config" / "Code" / "User" / "mcp.json"
 
@@ -390,7 +396,10 @@ def test_pyproject_pypi_metadata_and_version_parity() -> None:
     project = pyproject["project"]
     plugin = json.loads((REPO_ROOT / "plugin.json").read_text(encoding="utf-8"))
 
-    assert project["version"] == __version__
+    assert "version" in project["dynamic"]
+    assert "version" not in project
+    assert pyproject["tool"]["hatch"]["version"]["path"] == "src/agy_gemini_notebook/__init__.py"
+    assert importlib.metadata.version("agy-gemini-notebook-plugin") == __version__
     assert plugin["version"] == __version__
     assert len(project["classifiers"]) >= 8
     for url_key in ("Homepage", "Repository", "Documentation", "Issues", "Changelog", "Author"):
@@ -421,16 +430,19 @@ def test_github_workflows_ci_and_release_present() -> None:
     ci_text = ci_path.read_text(encoding="utf-8")
     assert "actions/checkout@v6" in ci_text
     assert "astral-sh/setup-uv@v9.0.0" in ci_text
-    assert 'cache-dependency-glob: "**/pyproject.toml"' in ci_text
+    assert 'cache-dependency-glob: "uv.lock"' in ci_text
+    assert "uv sync --locked --all-extras" in ci_text
     assert "ruff check ." in ci_text
-    assert "pytest -q" in ci_text
+    assert "pytest" in ci_text
+    assert "--cov=agy_gemini_notebook" in ci_text
     assert "uv build" in ci_text
     assert "agy_gemini_notebook/_assets/SKILL.md" in ci_text
 
     release_text = release_path.read_text(encoding="utf-8")
     assert "actions/checkout@v6" in release_text
     assert "astral-sh/setup-uv@v9.0.0" in release_text
-    assert 'cache-dependency-glob: "**/pyproject.toml"' in release_text
+    assert 'cache-dependency-glob: "uv.lock"' in release_text
+    assert "uv sync --locked --all-extras" in release_text
     assert "actions/upload-artifact@v7" in release_text
     assert "actions/download-artifact@v8" in release_text
     assert "id-token: write" in release_text

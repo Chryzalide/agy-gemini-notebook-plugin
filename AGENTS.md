@@ -111,8 +111,7 @@ agy-gemini-notebook-plugin/
 
 ## 4. Next Development Steps (Roadmap)
 
-`Lots 1–9` (`v1.2.0` – `v1.9.0`, 24 consolidated MCP tools with `ToolAnnotations`, `243` regression tests) are completed and deployed on `main` and PyPI. See **`next-steps.md`** at the repository root for the detailed task-by-task implementation and testing checklists for the upcoming release:
-1. **`Lot 10 (v1.10.0)` — Reproducible `uv.lock` & Minimum Dependency Bounds, `mypy` + Coverage Gate + macOS/Windows CI Matrix, Single Version Source & GitHub Releases**
+`Lots 1–10` (`v1.2.0` – `v1.10.0`, 24 consolidated MCP tools with `ToolAnnotations`, `256` regression tests) are completed and deployed on `main`, GitHub Releases, and PyPI. See **`next-steps.md`** at the repository root for the full release history and milestone checklists.
 
 
 ---
@@ -126,7 +125,7 @@ Author: **Souryan Augé** (`https://souryan-auge.fr/`)
 - **`staging`**: Pre-production branch dedicated to real-world integration and E2E testing (`origin/staging`).
 - **`main`**: Stable production branch (`origin/main`).
 - **Mandatory Versioning & Changelog in `README.md`**:
-  - Current release baseline: **`v1.9.0`** (`1.9.0` in `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`, deployed on `develop`, `staging`, `main`, and PyPI).
+  - Current release baseline: **`v1.10.0`** (single package version source `src/agy_gemini_notebook/__init__.py` via dynamic Hatchling in `pyproject.toml`, verified in parity with `plugin.json`, `scripts/setup.sh`, `sidecars/notebook_context_panel/ui.html`, and `README.md`, alongside `uv.lock` metadata coherence).
   - **Every change made to this repository MUST be versioned, documented, explained (why & how), and recorded in the `## 📦 Versioning & Changelog` section of `README.md`.**
 - **100% English Codebase & Docs**: Even when conversing with the user in French, all files in the repository (code, comments, docstrings, UI, `README.md`, `SKILL.md`, commit messages) MUST be written **100% in English**.
 - **Zero Local Path Leaks**: Never commit local machine filesystem paths, usernames, mount points, or private environment details to any tracked file in this public repository.

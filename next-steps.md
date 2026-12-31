@@ -1,6 +1,6 @@
 # Next Steps & Implementation Roadmap (`agy-gemini-notebook-plugin`)
 
-This document tracks completed milestones and remaining engineering, testing, and release tasks for `agy-gemini-notebook-plugin`. The plugin is currently deployed in production at **`v1.9.0`** (`24` consolidated MCP tools with `ToolAnnotations`, `243` passing tests, published on PyPI). See Section 5 for the upcoming **`v1.10.0`** roadmap.
+This document tracks completed milestones for `agy-gemini-notebook-plugin`. The plugin is at **`v1.10.0`** (`24` consolidated MCP tools with `ToolAnnotations`, `256` passing tests, reproducible `uv.lock`, `mypy`, cross-OS CI matrix, and automated GitHub Releases + PyPI publishing). See Section 5 for the completed `v1.2.0` – `v1.10.0` roadmap.
 
 ---
 
@@ -202,8 +202,8 @@ This section serves as a **self-contained handoff specification** so a new Antig
 
 ---
 
-### Lot 10 (`v1.10.0`) — Reproducible Lockfile, Static Typing, Cross-OS CI, Single Version Source & GitHub Releases — ⏳ NEXT UP
-- [ ] **Reproducible `uv.lock` & minimum dependency bounds**: generate and commit `uv.lock`, switch CI/release installs to `uv sync --locked --all-extras`, and tighten realistic minimum dependency version bounds in `pyproject.toml`.
-- [ ] **Static typing, coverage gate & cross-OS CI matrix**: add `mypy` configuration with a zero-error gate on `src/`, configure a `pytest-cov` coverage gate, and expand `.github/workflows/ci.yml` to run across `ubuntu-latest`, `macos-latest`, and `windows-latest`.
-- [ ] **Single source of version truth & automated GitHub Releases**: switch `pyproject.toml` to dynamic `[tool.hatch.version]` reading `src/agy_gemini_notebook/__init__.py` (with automated parity checks against `plugin.json`, `scripts/setup.sh`, and `sidecars/notebook_context_panel/ui.html`), and automate GitHub Release creation on `v*` tags in `.github/workflows/release.yml`.
-- [ ] **Regression tests (`tests/test_lot10_packaging_typing_and_ci.py`)**: validate `uv.lock` presence/schema, dynamic version resolution and parity, `mypy` config, coverage threshold, and updated CI/release workflows.
+### Lot 10 (`v1.10.0`) — Reproducible Lockfile, Static Typing, Cross-OS CI, Single Version Source & GitHub Releases — ✅ COMPLETED
+- [x] **Reproducible `uv.lock` & minimum dependency bounds**: generated and tracked `uv.lock`, switched CI/release installs to `uv sync --locked --all-extras`, and tightened realistic minimum dependency version bounds in `pyproject.toml` (`mcp>=1.8.0`, `httpx>=0.28.0`, `pydantic>=2.11.0`, `notebooklm-py[cookies]>=0.8.5`, `keyring>=25.6.0`, plus `mypy>=1.15.0` and `pytest-cov>=6.0.0` in `dev`).
+- [x] **Static typing, coverage gate & cross-OS CI matrix**: added PEP 561 `py.typed` marker and `[tool.mypy]` configuration with a zero-error gate on `src/agy_gemini_notebook` and `sidecars/notebook_context_panel/server.py`, configured `[tool.coverage.report]` (`fail_under = 85`), fixed Windows/macOS portability details (`auth_store.py`, `doctor.py`, `config.py`, `google_notebook_v1.py`, `rpc_bridge.py`, `harness_setup.py`, `server.py`), and expanded `.github/workflows/ci.yml` across `ubuntu-latest` (`3.11`/`3.12`/`3.13`), `macos-latest` (`3.12`), and `windows-latest` (`3.12`) with Node.js 24.
+- [x] **Single source of version truth & automated GitHub Releases**: switched `pyproject.toml` to dynamic `[tool.hatch.version]` reading `src/agy_gemini_notebook/__init__.py`, added `src/agy_gemini_notebook/_release.py` (`verify-parity` across all 7 surfaces + `release-notes` extractor from `README.md`), and added an automated `github-release` job attaching `dist/*.whl` and `dist/*.tar.gz` on `v*` tags in `.github/workflows/release.yml`.
+- [x] **Regression tests (`tests/test_lot10_packaging_typing_and_ci.py`)**: validated `uv.lock` presence/schema/hygiene, dynamic version resolution and mismatch detection, changelog extraction, `mypy` config, coverage threshold, cross-OS workflow assertions, and Windows-simulated `auth_store`/`doctor` behavior.

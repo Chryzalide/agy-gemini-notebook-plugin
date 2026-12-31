@@ -16,32 +16,50 @@ concurrency:
 
 jobs:
   lint-and-test:
-    name: Lint & Test (Python ${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    name: Lint, Type & Test (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        include:
+          - os: ubuntu-latest
+            python-version: "3.11"
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: ubuntu-latest
+            python-version: "3.13"
+          - os: macos-latest
+            python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.12"
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
 
+      - name: Set up Node.js (for Sidecar UI harness tests)
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+
       - name: Set up uv
         uses: astral-sh/setup-uv@v9.0.0
         with:
           enable-cache: true
-          cache-dependency-glob: "**/pyproject.toml"
+          cache-dependency-glob: "uv.lock"
           python-version: ${{ matrix.python-version }}
 
-      - name: Install dependencies
-        run: uv sync --all-extras
+      - name: Install locked dependencies
+        run: uv sync --locked --all-extras
 
       - name: Run Ruff lint
         run: uv run ruff check .
 
-      - name: Run Pytest suite
-        run: uv run pytest -q
+      - name: Run mypy type checks
+        run: uv run mypy src sidecars/notebook_context_panel/server.py
+
+      - name: Run Pytest suite with coverage gate
+        run: uv run pytest --cov=agy_gemini_notebook --cov-report=term-missing
 
   build-audit:
     name: Build & Package Content Audit
@@ -55,30 +73,21 @@ jobs:
         uses: astral-sh/setup-uv@v9.0.0
         with:
           enable-cache: true
-          cache-dependency-glob: "**/pyproject.toml"
+          cache-dependency-glob: "uv.lock"
           python-version: "3.12"
+
+      - name: Verify version parity across all release surfaces
+        run: PYTHONPATH=src python3 -m agy_gemini_notebook._release verify-parity
 
       - name: Build wheel and sdist
         run: uv build
 
-      - name: Audit wheel, sdist, and version parity
+      - name: Audit wheel and sdist contents
         run: |
           python3 - <<'PY'
-          import json
           import pathlib
-          import re
           import tarfile
-          import tomllib
           import zipfile
-
-          pyproject = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))
-          pkg_version = pyproject["project"]["version"]
-          plugin_version = json.loads(pathlib.Path("plugin.json").read_text(encoding="utf-8"))["version"]
-          init_text = pathlib.Path("src/agy_gemini_notebook/__init__.py").read_text(encoding="utf-8")
-          m = re.search(r'__version__\s*=\s*"([^"]+)"', init_text)
-          assert m and m.group(1) == pkg_version == plugin_version, (
-              f"Version mismatch: pyproject={pkg_version}, plugin={plugin_version}, init={m and m.group(1)}"
-          )
 
           dist_dir = pathlib.Path("dist")
           wheels = list(dist_dir.glob("*.whl"))
@@ -91,6 +100,7 @@ jobs:
               names = zf.namelist()
               assert "agy_gemini_notebook/_assets/SKILL.md" in names, "Missing bundled SKILL.md in wheel"
               assert "agy_gemini_notebook/_assets/AGENTS.md" in names, "Missing bundled AGENTS.md in wheel"
+              assert "agy_gemini_notebook/py.typed" in names, "Missing PEP 561 py.typed marker in wheel"
               entry_points = [n for n in names if n.endswith(".dist-info/entry_points.txt")]
               assert entry_points, "Missing entry_points.txt in wheel"
               ep_text = zf.read(entry_points[0]).decode("utf-8")
@@ -103,10 +113,11 @@ jobs:
               members = tf.getnames()
               assert any(m.endswith("/skills/gemini-notebook/SKILL.md") for m in members), "Missing SKILL.md in sdist"
               assert any(m.endswith("/rules/AGENTS.md") for m in members), "Missing AGENTS.md in sdist"
+              assert any(m.endswith("/uv.lock") for m in members), "Missing uv.lock in sdist"
               assert any(m.endswith("/LICENSE") for m in members), "Missing LICENSE in sdist"
               assert any(m.endswith("/README.md") for m in members), "Missing README.md in sdist"
               for member in members:
                   assert not any(bad in member for bad in forbidden_parts), f"Forbidden file in sdist: {member}"
 
-          print(f"Package audit passed for version {pkg_version}: {wheels[0].name}, {sdists[0].name}")
+          print(f"Package audit passed: {wheels[0].name}, {sdists[0].name}")
           PY

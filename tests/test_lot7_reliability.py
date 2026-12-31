@@ -101,6 +101,8 @@ def _isolate_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home.mkdir(exist_ok=True)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))
+    monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     for var in (
         "AGY_WORKSPACE_DIR",
@@ -264,21 +266,36 @@ def test_sidecar_venv_reexec_and_abi_matching(
     server_mod._strip_sidecar_dir_from_sys_path(PANEL_DIR)
     assert all(Path(p).resolve() != PANEL_DIR.resolve() for p in sys.path if p)
 
-    # _maybe_reexec_in_venv must pass the unresolved .venv/bin/python symlink path
-    venv_bin = fake_repo / ".venv" / "bin"
+    # _maybe_reexec_in_venv must pass the unresolved .venv python launcher path
+    venv_bin = fake_repo / ".venv" / ("Scripts" if os.name == "nt" else "bin")
     venv_bin.mkdir(parents=True)
-    real_py = tmp_path / "system-python"
-    real_py.write_text("#!/bin/sh\n", encoding="utf-8")
-    real_py.chmod(0o755)
-    venv_py = venv_bin / "python"
-    venv_py.symlink_to(real_py)
+    venv_py = venv_bin / ("python.exe" if os.name == "nt" else "python")
+    if os.name == "nt":
+        venv_py.write_bytes(b"")
+    else:
+        real_py = tmp_path / "system-python"
+        real_py.write_text("#!/bin/sh\n", encoding="utf-8")
+        real_py.chmod(0o755)
+        venv_py.symlink_to(real_py)
 
     captured: list[tuple[str, list[str]]] = []
     monkeypatch.delenv("_AGY_SIDECAR_VENV_REEXEC", raising=False)
-    monkeypatch.setattr(os, "execv", lambda path, args: captured.append((path, list(args))))
+    if os.name == "nt":
+        def fake_call(args: list[str]) -> int:
+            captured.append((args[0], list(args)))
+            return 0
+
+        monkeypatch.setattr(server_mod.subprocess, "call", fake_call)
+    else:
+        monkeypatch.setattr(os, "execv", lambda path, args: captured.append((path, list(args))))
     monkeypatch.setattr(server_mod, "_is_running_in_repo_venv", lambda _root: False)
 
-    server_mod._maybe_reexec_in_venv(fake_repo, argv=["--test"])
+    if os.name == "nt":
+        with pytest.raises(SystemExit) as exc_info:
+            server_mod._maybe_reexec_in_venv(fake_repo, argv=["--test"])
+        assert exc_info.value.code == 0
+    else:
+        server_mod._maybe_reexec_in_venv(fake_repo, argv=["--test"])
     assert len(captured) == 1
     exec_path, exec_args = captured[0]
     assert exec_path == str(venv_py)
@@ -330,13 +347,14 @@ async def test_official_api_login_streams_oauth_url_before_stdin(
         encoding="utf-8",
     )
     fake_gcloud.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake_gcloud_dir}:{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("PATH", f"{fake_gcloud_dir}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.setattr(v1_mod.PluginConfig, "has_notebook_v1_token", lambda self: True)
 
     # Interactive test: verify URL is flushed to prompt_stream BEFORE we write the code to stdin
-    read_fd, write_fd = os.pipe()
     url_seen = asyncio.Event()
     collected_prompt = io.StringIO()
+    proc_holder: dict[str, Any] = {}
+    proc_ready = asyncio.Event()
 
     class _SignalingStream:
         def write(self, text: str) -> int:
@@ -351,37 +369,48 @@ async def test_official_api_login_streams_oauth_url_before_stdin(
     real_exec = asyncio.create_subprocess_exec
 
     async def _exec_with_pipe(*cmd: str, **kwargs: Any) -> Any:
-        if cmd[0] == "gcloud" and "--no-launch-browser" in cmd and kwargs.get("stdin") is None:
-            kwargs["stdin"] = read_fd
+        if cmd[0] == "gcloud" and "--no-launch-browser" in cmd:
+            if kwargs.get("stdin") is None:
+                kwargs["stdin"] = asyncio.subprocess.PIPE
+            if os.name == "nt":
+                proc = await real_exec(sys.executable, str(fake_gcloud), *cmd[1:], **kwargs)
+            else:
+                proc = await real_exec(*cmd, **kwargs)
+            if kwargs.get("stdin") == asyncio.subprocess.PIPE:
+                proc_holder["proc"] = proc
+                proc_ready.set()
+            return proc
+        if cmd[0] == "gcloud" and os.name == "nt":
+            return await real_exec(sys.executable, str(fake_gcloud), *cmd[1:], **kwargs)
         return await real_exec(*cmd, **kwargs)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _exec_with_pipe)
 
     async def _feed_code_after_url() -> None:
         await asyncio.wait_for(url_seen.wait(), timeout=5.0)
-        os.write(write_fd, b"auth-code-123\n")
-        os.close(write_fd)
+        await asyncio.wait_for(proc_ready.wait(), timeout=5.0)
+        proc = proc_holder["proc"]
+        assert proc.stdin is not None
+        proc.stdin.write(b"auth-code-123\n")
+        await proc.stdin.drain()
+        proc.stdin.close()
 
-    try:
-        login_res, _ = await asyncio.gather(
-            v1_mod.official_api_login(
-                project_id="my-proj-123",
-                no_launch_browser=True,
-                enable_service=False,
-                interactive_stdin=True,
-                prompt_stream=_SignalingStream(),
-            ),
-            _feed_code_after_url(),
-        )
-    finally:
-        os.close(read_fd)
+    login_res, _ = await asyncio.gather(
+        v1_mod.official_api_login(
+            project_id="my-proj-123",
+            no_launch_browser=True,
+            enable_service=False,
+            interactive_stdin=True,
+            prompt_stream=_SignalingStream(),
+        ),
+        _feed_code_after_url(),
+    )
 
     assert login_res["status"] == "authenticated"
     assert login_res["oauth_url"] == oauth_url
     assert oauth_url in collected_prompt.getvalue()
 
     # Non-interactive test: never hangs on stdin, still captures oauth_url + remediation
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", real_exec)
     non_int_prompt = io.StringIO()
     non_int = await v1_mod.official_api_login(
         project_id="my-proj-123",
@@ -456,10 +485,11 @@ def test_install_harness_merges_vscode_jsonc_and_rejects_unterminated_comment(
     assert "unclosed comment" in bad_jsonc.read_text(encoding="utf-8")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="scripts/setup.sh targets POSIX shells")
 def test_setup_sh_repairs_incomplete_venv_and_skips_repo_auth_dir(tmp_path: Path) -> None:
     copy_dir = tmp_path / "plugin-copy"
     copy_dir.mkdir()
-    for rel in ("pyproject.toml", "plugin.json", "mcp_config.json", "README.md", "LICENSE"):
+    for rel in ("pyproject.toml", "uv.lock", "plugin.json", "mcp_config.json", "README.md", "LICENSE"):
         shutil.copy2(REPO_ROOT / rel, copy_dir / rel)
     for folder in ("src", "scripts", "skills", "rules", "sidecars"):
         shutil.copytree(REPO_ROOT / folder, copy_dir / folder)
@@ -570,12 +600,14 @@ async def test_rpc_bridge_login_uses_user_auth_dir_not_readonly_package(
         bridge = NotebookRpcBridge()
         res = await bridge.login(browser_cookies="chrome")
         assert res["status"] == "authenticated"
-        expected_dir = home / ".config" / "agy-gemini-notebook" / "notebooklm-auth"
+        expected_dir = auth_store.default_user_auth_dir()
+        assert expected_dir.is_relative_to(home)
         saved_path = Path(res["storage_path"])
         assert saved_path.is_relative_to(expected_dir)
         assert saved_path.is_file()
-        assert stat.S_IMODE(saved_path.stat().st_mode) == 0o600
-        assert stat.S_IMODE(saved_path.parent.stat().st_mode) == 0o700
+        if os.name != "nt":
+            assert stat.S_IMODE(saved_path.stat().st_mode) == 0o600
+            assert stat.S_IMODE(saved_path.parent.stat().st_mode) == 0o700
         assert not (home / ".notebooklm").exists()
         assert not (readonly_pkg / ".notebooklm-auth").exists()
     finally:

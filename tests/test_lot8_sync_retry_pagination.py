@@ -113,6 +113,8 @@ def _isolate_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home.mkdir(exist_ok=True)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))
+    monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     for var in (
         "AGY_WORKSPACE_DIR",
@@ -195,7 +197,8 @@ async def test_idempotent_fingerprint_sync_skip_update_force_and_prune(
 
     ledger_path = get_sync_ledger_path(ws)
     assert ledger_path.is_file()
-    assert stat.S_IMODE(ledger_path.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(ledger_path.stat().st_mode) == 0o600
     raw_ledger = ledger_path.read_text(encoding="utf-8")
     assert str(ws) not in raw_ledger
     ledger = load_sync_ledger(ws)

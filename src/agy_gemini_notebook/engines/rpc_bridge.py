@@ -174,7 +174,11 @@ def _serialize_source(src: Any) -> dict[str, Any]:
         "url": getattr(src, "url", None),
         "driveDocumentId": getattr(src, "drive_document_id", None),
         "wordCount": getattr(src, "word_count", None),
-        "createdAt": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
+        "createdAt": (
+            created_at.isoformat()
+            if created_at is not None and hasattr(created_at, "isoformat")
+            else created_at
+        ),
     }
 
 
@@ -386,10 +390,14 @@ def _serialize_artifact(art: Any) -> dict[str, Any]:
         "url": getattr(art, "url", None),
         "reportKind": getattr(art, "report_kind", None),
         "durationSeconds": getattr(art, "duration_seconds", None),
-        "createdAt": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
+        "createdAt": (
+            created_at.isoformat()
+            if created_at is not None and hasattr(created_at, "isoformat")
+            else created_at
+        ),
         "lastModifiedAt": (
             last_modified_at.isoformat()
-            if hasattr(last_modified_at, "isoformat")
+            if last_modified_at is not None and hasattr(last_modified_at, "isoformat")
             else last_modified_at
         ),
     }
@@ -586,10 +594,11 @@ class NotebookRpcBridge:
 
     @staticmethod
     def _resolve_python_executable() -> str:
-        """Return the plugin `.venv/bin/python` executable if available, else `sys.executable`."""
+        """Return the plugin `.venv` Python executable if available, else `sys.executable`."""
         candidates = [
             PLUGIN_ROOT / ".venv" / "bin" / "python",
             PLUGIN_ROOT / ".venv" / "bin" / "python3",
+            PLUGIN_ROOT / ".venv" / "Scripts" / "python.exe",
             Path.home()
             / ".gemini"
             / "config"
@@ -598,6 +607,14 @@ class NotebookRpcBridge:
             / ".venv"
             / "bin"
             / "python",
+            Path.home()
+            / ".gemini"
+            / "config"
+            / "plugins"
+            / "gemini-notebook"
+            / ".venv"
+            / "Scripts"
+            / "python.exe",
         ]
         for cand in candidates:
             with suppress(OSError):
@@ -643,13 +660,29 @@ class NotebookRpcBridge:
             }
 
         if gcloud:
-            proc = await asyncio.create_subprocess_exec(
-                "gcloud",
-                "auth",
-                "login",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    "gcloud",
+                    "auth",
+                    "login",
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+            except FileNotFoundError:
+                if os.name == "nt":
+                    which_gcloud = shutil.which("gcloud")
+                    if which_gcloud:
+                        proc = await asyncio.create_subprocess_exec(
+                            which_gcloud,
+                            "auth",
+                            "login",
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.PIPE,
+                        )
+                    else:
+                        raise
+                else:
+                    raise
             stdout_b, stderr_b = await proc.communicate()
             out_txt = stdout_b.decode("utf-8", errors="replace").strip()
             err_txt = stderr_b.decode("utf-8", errors="replace").strip()
@@ -756,12 +789,16 @@ class NotebookRpcBridge:
             Path(python_exe).resolve() == Path(sys.executable).resolve()
         ):
             existing_py_path = env.get("PYTHONPATH", "")
-            env["PYTHONPATH"] = ":".join(
+            env["PYTHONPATH"] = os.pathsep.join(
                 [str(PLUGIN_ROOT / "src"), *([existing_py_path] if existing_py_path else [])]
             )
-        venv_bin = PLUGIN_ROOT / ".venv" / "bin"
-        if venv_bin.is_dir():
-            env["PATH"] = f"{venv_bin}:{env.get('PATH', '')}"
+        for venv_bin in (PLUGIN_ROOT / ".venv" / "bin", PLUGIN_ROOT / ".venv" / "Scripts"):
+            if venv_bin.is_dir():
+                existing_path = env.get("PATH", "")
+                env["PATH"] = (
+                    f"{venv_bin}{os.pathsep}{existing_path}" if existing_path else str(venv_bin)
+                )
+                break
 
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -922,12 +959,12 @@ class NotebookRpcBridge:
                         "isOwner": getattr(nb, "is_owner", True),
                         "createdAt": (
                             created_at.isoformat()
-                            if hasattr(created_at, "isoformat")
+                            if created_at is not None and hasattr(created_at, "isoformat")
                             else created_at
                         ),
                         "modifiedAt": (
                             modified_at.isoformat()
-                            if hasattr(modified_at, "isoformat")
+                            if modified_at is not None and hasattr(modified_at, "isoformat")
                             else modified_at
                         ),
                     }

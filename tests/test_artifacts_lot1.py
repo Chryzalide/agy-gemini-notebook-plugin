@@ -160,11 +160,15 @@ def test_validate_workspace_output_path_containment_and_blocklist(tmp_path: Path
     with pytest.raises(ValueError, match="outside the active workspace"):
         validate_workspace_output_path(str(outside / "secret.pdf"), workspace_dir=ws)
 
-    # Reject symlink inside workspace pointing outside workspace
+    # Reject symlink inside workspace pointing outside workspace (when symlinks are supported)
     evil_link = ws / "link_out"
-    evil_link.symlink_to(outside)
-    with pytest.raises(ValueError, match="outside the active workspace"):
-        validate_workspace_output_path("link_out/pwned.txt", workspace_dir=ws)
+    try:
+        evil_link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pass
+    else:
+        with pytest.raises(ValueError, match="outside the active workspace"):
+            validate_workspace_output_path("link_out/pwned.txt", workspace_dir=ws)
 
     # Reject protected files and directories
     for forbidden in (
