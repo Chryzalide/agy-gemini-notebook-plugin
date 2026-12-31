@@ -618,7 +618,7 @@
   <header class="header">
     <div class="header-title">
       <h1>📓 Gemini Notebook by Chryzalide</h1>
-      <span id="active-engine-badge" class="badge">Tri-Engine v1.6.1</span>
+      <span id="active-engine-badge" class="badge">Tri-Engine v1.7.0</span>
     </div>
     <div class="header-actions">
       <button id="refresh-btn" class="icon-btn" type="button" title="Refresh status and notebooks">
@@ -735,9 +735,15 @@
       <span id="binding-status-badge" class="badge">Unattached</span>
     </div>
 
+    <div id="workspace-context-row" class="engine-sub" style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px;">
+      <span>Workspace: <code id="active-workspace-name">Detecting…</code></span>
+      <select id="workspace-root-select" class="select-input" aria-label="Active workspace folder" style="display: none; width: auto; max-width: 55%; padding: 2px 6px; font-size: 11px;"></select>
+    </div>
+
     <div id="active-notebook" class="active-summary">
       <div class="active-title">
         <span id="active-notebook-title">No notebook attached</span>
+        <button id="detach-notebook-btn" class="icon-btn" type="button" title="Detach notebook from workspace" style="display: none; padding: 2px 8px; font-size: 11px;">✕ Detach</button>
       </div>
       <div id="active-notebook-id" class="active-id">
         Select a notebook below or use <code>notebook_attach</code> in chat.
@@ -893,14 +899,21 @@
 
     const state = {
       engine: "auto",
+      workspaceUris: [],
+      workspaceDir: "",
+      workspaceName: "",
       attachedNotebook: null,
+      bindingError: "",
+      staleBinding: false,
       notebooks: [],
       notebooksNotice: "",
       sources: [],
       activeSourceIds: [],
+      noActiveSources: false,
       artifacts: [],
       workspaceDocs: [],
     };
+    let bootCompleted = false;
 
     const els = {
       activeEngineBadge: document.getElementById("active-engine-badge"),
@@ -920,8 +933,11 @@
       openBrowserBtn: document.getElementById("open-browser-btn"),
       loginGcloudBtn: document.getElementById("login-gcloud-btn"),
       bindingBadge: document.getElementById("binding-status-badge"),
+      activeWorkspaceName: document.getElementById("active-workspace-name"),
+      workspaceRootSelect: document.getElementById("workspace-root-select"),
       activeTitle: document.getElementById("active-notebook-title"),
       activeId: document.getElementById("active-notebook-id"),
+      detachBtn: document.getElementById("detach-notebook-btn"),
       notebookSelect: document.getElementById("notebook-select"),
       createInput: document.getElementById("create-notebook-input"),
       createBtn: document.getElementById("create-notebook-btn"),
@@ -957,6 +973,59 @@
       return [data.error, data.remediation].filter(Boolean).join(" ") || fallback;
     }
 
+    function workspaceNameFromUri(uriOrPath) {
+      if (!uriOrPath) return "";
+      let pathPart = String(uriOrPath).trim();
+      try {
+        if (/^(file|vscode-remote):\/\//i.test(pathPart)) {
+          pathPart = decodeURIComponent(new URL(pathPart).pathname || "");
+        }
+      } catch (_err) {
+        // Fallback to raw string parsing below
+      }
+      const cleaned = pathPart.replace(/\/+$/, "");
+      if (!cleaned) return pathPart;
+      const parts = cleaned.split(/[\\/]/).filter(Boolean);
+      return parts.length > 0 ? parts[parts.length - 1] : cleaned;
+    }
+
+    function applyWorkspaceUris(uris) {
+      const normalized = Array.isArray(uris)
+        ? uris.map((u) => String(u || "").trim()).filter(Boolean)
+        : [];
+      const prevUris = state.workspaceUris.join("\n");
+      const prevDir = state.workspaceDir;
+      state.workspaceUris = normalized;
+
+      let nextDir = "";
+      if (normalized.length > 0) {
+        nextDir = normalized.includes(state.workspaceDir) ? state.workspaceDir : normalized[0];
+      }
+      state.workspaceDir = nextDir;
+      state.workspaceName = workspaceNameFromUri(nextDir);
+
+      if (els.activeWorkspaceName) {
+        els.activeWorkspaceName.textContent = state.workspaceName || "No workspace open";
+      }
+      if (els.workspaceRootSelect) {
+        els.workspaceRootSelect.innerHTML = "";
+        if (normalized.length > 1) {
+          for (const uri of normalized) {
+            const opt = document.createElement("option");
+            opt.value = uri;
+            opt.textContent = workspaceNameFromUri(uri) || uri;
+            if (uri === nextDir) opt.selected = true;
+            els.workspaceRootSelect.appendChild(opt);
+          }
+          els.workspaceRootSelect.style.display = "inline-block";
+        } else {
+          els.workspaceRootSelect.style.display = "none";
+        }
+      }
+
+      return prevUris !== normalized.join("\n") || prevDir !== nextDir;
+    }
+
     // Engines refuse with HTTP 200 and a status of their own (`official_api_error`,
     // `official_api_limitation`…), so each call names the only status that means success.
     async function fetchJson(url, options = {}, successStatus = null) {
@@ -973,6 +1042,9 @@
         }
         if (convId && !parsed.searchParams.has("conversationId")) {
           parsed.searchParams.set("conversationId", convId);
+        }
+        if (state.workspaceDir && !parsed.searchParams.has("workspace_dir")) {
+          parsed.searchParams.set("workspace_dir", state.workspaceDir);
         }
         targetUrl = parsed.pathname + parsed.search;
       } catch (_err) {
@@ -992,6 +1064,7 @@
         const fallback = `unexpected answer ${data.status} (HTTP ${resp.status})`;
         const failure = new Error(failureReason(data, fallback));
         failure.status = data.status;
+        failure.staleWorkspaceBinding = Boolean(data.stale_workspace_binding);
         throw failure;
       }
       return data;
@@ -1093,14 +1166,32 @@
       }
     }
 
-    function renderWorkspaceBinding(binding) {
+    function renderWorkspaceBinding(binding, bindingError = "") {
       state.attachedNotebook = binding;
+      state.bindingError = bindingError || "";
+      state.staleBinding = false;
+
+      if (bindingError) {
+        state.activeSourceIds = [];
+        state.noActiveSources = false;
+        els.bindingBadge.textContent = "Corrupt JSON";
+        els.bindingBadge.className = "badge err";
+        els.activeTitle.textContent = "Invalid .agents/notebook.json";
+        els.activeId.textContent = bindingError;
+        if (els.detachBtn) els.detachBtn.style.display = "inline-flex";
+        els.syncDocsBtn.disabled = true;
+        return;
+      }
+
       if (!binding || !binding.notebook_id) {
+        state.activeSourceIds = [];
+        state.noActiveSources = false;
         els.bindingBadge.textContent = "Unattached";
         els.bindingBadge.className = "badge warn";
         els.activeTitle.textContent = "No notebook attached";
         els.activeId.innerHTML =
           'Select a notebook below or use <code>notebook_attach</code> in the Antigravity 2 chat.';
+        if (els.detachBtn) els.detachBtn.style.display = "none";
         els.syncDocsBtn.disabled = true;
         return;
       }
@@ -1108,14 +1199,17 @@
       state.activeSourceIds = Array.isArray(binding.active_source_ids)
         ? [...binding.active_source_ids]
         : [];
+      state.noActiveSources = Boolean(binding.no_active_sources);
       els.bindingBadge.textContent = "Attached";
       els.bindingBadge.className = "badge ok";
       els.activeTitle.textContent = binding.title || binding.notebook_id;
-      const filterDesc =
-        state.activeSourceIds.length === 0
+      const filterDesc = state.noActiveSources
+        ? "0 sources active"
+        : state.activeSourceIds.length === 0
           ? "all sources active"
           : `${state.activeSourceIds.length} source(s) filtered`;
       els.activeId.textContent = `ID: ${binding.notebook_id} • ${filterDesc}`;
+      if (els.detachBtn) els.detachBtn.style.display = "inline-flex";
       els.syncDocsBtn.disabled = false;
 
       if (
@@ -1186,13 +1280,18 @@
         const attachedOpt = document.createElement("option");
         attachedOpt.value = currentId;
         attachedOpt.dataset.title = state.attachedNotebook.title || currentId;
-        attachedOpt.textContent = `📓 ${state.attachedNotebook.title || currentId} (attached)`;
+        attachedOpt.textContent = state.staleBinding
+          ? `⚠️ ${state.attachedNotebook.title || currentId} (missing / deleted)`
+          : `📓 ${state.attachedNotebook.title || currentId} (attached)`;
         attachedOpt.selected = true;
         els.notebookSelect.appendChild(attachedOpt);
       }
     }
 
     function isSourceChecked(sourceId) {
+      if (state.noActiveSources) {
+        return false;
+      }
       if (!state.activeSourceIds || state.activeSourceIds.length === 0) {
         return true;
       }
@@ -1208,19 +1307,20 @@
       els.selectAllContainer.style.display = "block";
 
       const allIds = state.sources.map((s) => s.sourceId);
-      const checkedCount =
-        state.activeSourceIds.length === 0
+      const checkedCount = state.noActiveSources
+        ? 0
+        : state.activeSourceIds.length === 0
           ? total
           : allIds.filter((id) => state.activeSourceIds.includes(id)).length;
 
-      if (checkedCount === total || state.activeSourceIds.length === 0) {
+      if (checkedCount === 0) {
+        els.selectAllCheckbox.checked = false;
+        els.selectAllCheckbox.indeterminate = false;
+        els.activeFilterHint.textContent = `0 / ${total} active`;
+      } else if (checkedCount === total || state.activeSourceIds.length === 0) {
         els.selectAllCheckbox.checked = true;
         els.selectAllCheckbox.indeterminate = false;
         els.activeFilterHint.textContent = `All ${total} active`;
-      } else if (checkedCount === 0) {
-        els.selectAllCheckbox.checked = false;
-        els.selectAllCheckbox.indeterminate = false;
-        els.activeFilterHint.textContent = `None selected (defaults to all)`;
       } else {
         els.selectAllCheckbox.checked = false;
         els.selectAllCheckbox.indeterminate = true;
@@ -1233,6 +1333,9 @@
       state.sources = sources;
       if (Array.isArray(notebookPayload.active_source_ids)) {
         state.activeSourceIds = [...notebookPayload.active_source_ids];
+      }
+      if ("no_active_sources" in notebookPayload) {
+        state.noActiveSources = Boolean(notebookPayload.no_active_sources);
       }
 
       els.sourcesCountBadge.textContent = `${sources.length} source${sources.length === 1 ? "" : "s"}`;
@@ -1311,6 +1414,14 @@
         renderSourcesList(data);
       } catch (err) {
         state.sources = [];
+        if (err.status === "notebook_not_found" || err.staleWorkspaceBinding) {
+          state.staleBinding = true;
+          els.bindingBadge.textContent = "Missing / Deleted";
+          els.bindingBadge.className = "badge err";
+          els.activeId.textContent = err.message;
+          els.syncDocsBtn.disabled = true;
+          renderNotebooksDropdown();
+        }
         els.sourcesCountBadge.textContent = "Unavailable";
         els.selectAllContainer.style.display = "none";
         els.summaryDetails.style.display = "none";
@@ -1515,7 +1626,14 @@
       try {
         const statusData = await fetchJson(`/api/status?engine=${encodeURIComponent(state.engine)}`);
         renderEngineStatus(statusData);
-        renderWorkspaceBinding(statusData.attached_notebook);
+        if (els.activeWorkspaceName) {
+          const resolvedName =
+            statusData.workspace_name ||
+            workspaceNameFromUri(state.workspaceDir) ||
+            "No workspace open";
+          els.activeWorkspaceName.textContent = resolvedName;
+        }
+        renderWorkspaceBinding(statusData.attached_notebook, statusData.binding_error || "");
         renderWorkspaceDocs(statusData.workspace_docs);
 
         try {
@@ -1546,6 +1664,26 @@
         showToast(`Status check failed: ${err.message}`, "err");
       } finally {
         els.refreshBtn.disabled = false;
+      }
+    }
+
+    async function handleDetachNotebook() {
+      try {
+        await fetchJson(
+          "/api/detach",
+          {
+            method: "POST",
+            body: JSON.stringify({}),
+          },
+          "detached"
+        );
+        state.attachedNotebook = null;
+        state.staleBinding = false;
+        state.bindingError = "";
+        showToast("Detached notebook from workspace", "ok");
+        await refreshAll();
+      } catch (err) {
+        showToast(`Detach failed: ${err.message}`, "err");
       }
     }
 
@@ -1588,6 +1726,7 @@
           notebook: state.attachedNotebook,
           sources: state.sources,
           active_source_ids: res.active_source_ids,
+          no_active_sources: Boolean(res.no_active_sources),
         });
         showToast("Updated active_source_ids in .agents/notebook.json", "ok");
       } catch (err) {
@@ -1596,22 +1735,30 @@
     }
 
     async function handleSelectAllSourcesChange() {
+      const enableAll = Boolean(els.selectAllCheckbox.checked);
       try {
         const res = await fetchJson("/api/sources/toggle", {
           method: "POST",
           body: JSON.stringify({
             active_source_ids: [],
+            no_active_sources: !enableAll,
           }),
         }, "updated");
         renderWorkspaceBinding(res.binding);
         renderSourcesList({
           notebook: state.attachedNotebook,
           sources: state.sources,
-          active_source_ids: [],
+          active_source_ids: res.active_source_ids || [],
+          no_active_sources: Boolean(res.no_active_sources),
         });
-        showToast("All notebook sources enabled for grounding", "ok");
+        showToast(
+          enableAll
+            ? "All notebook sources enabled for grounding"
+            : "All notebook sources unchecked (0 active sources)",
+          "ok"
+        );
       } catch (err) {
-        showToast(`Failed to reset source filter: ${err.message}`, "err");
+        showToast(`Failed to update source filter: ${err.message}`, "err");
       }
     }
 
@@ -1803,7 +1950,49 @@
       });
     }
 
-    document.addEventListener("DOMContentLoaded", refreshAll);
+    if (els.detachBtn) {
+      els.detachBtn.addEventListener("click", handleDetachNotebook);
+    }
+    if (els.workspaceRootSelect) {
+      els.workspaceRootSelect.addEventListener("change", () => {
+        const nextUri = els.workspaceRootSelect.value;
+        if (nextUri && nextUri !== state.workspaceDir) {
+          state.workspaceDir = nextUri;
+          state.workspaceName = workspaceNameFromUri(nextUri);
+          if (els.activeWorkspaceName) {
+            els.activeWorkspaceName.textContent = state.workspaceName || "No workspace open";
+          }
+          refreshAll();
+        }
+      });
+    }
+
+    async function initSidecar() {
+      if (window.sidecar && typeof window.sidecar.onWorkspaceChange === "function") {
+        window.sidecar.onWorkspaceChange((uris) => {
+          if (applyWorkspaceUris(uris) && bootCompleted) {
+            refreshAll();
+          }
+        });
+      }
+      if (window.sidecar && typeof window.sidecar.getWorkspaceUris === "function") {
+        try {
+          const initialUris = await Promise.race([
+            window.sidecar.getWorkspaceUris(),
+            new Promise((resolve) => setTimeout(() => resolve(null), 1000)),
+          ]);
+          if (Array.isArray(initialUris)) {
+            applyWorkspaceUris(initialUris);
+          }
+        } catch (_err) {
+          // Proceed with backend fallback when host does not provide workspace URIs
+        }
+      }
+      bootCompleted = true;
+      await refreshAll();
+    }
+
+    document.addEventListener("DOMContentLoaded", initSidecar);
   </script>
 </body>
 </html>

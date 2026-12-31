@@ -12,8 +12,9 @@ from fnmatch import fnmatchcase
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlparse
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 ALLOWED_GCP_ENDPOINT_LOCATIONS: frozenset[str] = frozenset({"us", "eu", "global"})
 _SAFE_LOCATION_RE = re.compile(r"^[a-z0-9-]+$")
@@ -39,10 +40,16 @@ _CREDENTIAL_DIR_NAMES: frozenset[str] = frozenset(
         ".notebooklm-auth",
         ".password-store",
         ".ssh",
+        "notebooklm-auth",
     }
 )
 _CREDENTIAL_PATH_PAIRS: frozenset[tuple[str, str]] = frozenset(
-    {(".config", "gcloud"), (".config", "gh"), (".docker", "config.json")}
+    {
+        (".config", "agy-gemini-notebook"),
+        (".config", "gcloud"),
+        (".config", "gh"),
+        (".docker", "config.json"),
+    }
 )
 _BLOCKED_SYNC_NAMES: frozenset[str] = _CREDENTIAL_DIR_NAMES | {
     ".env",
@@ -274,6 +281,77 @@ class OutputFileExistsError(FileExistsError):
         self.path = path
 
 
+class NotebookNotFoundError(RuntimeError):
+    """Raised when a target notebook does not exist or has been deleted remotely."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        notebook_id: str | None = None,
+        engine: str = "rpc_bridge",
+    ) -> None:
+        super().__init__(message)
+        self.notebook_id = notebook_id
+        self.engine = engine
+
+
+class CorruptWorkspaceBindingError(ValueError):
+    """Raised when `.agents/notebook.json` exists on disk but contains invalid JSON or schema."""
+
+    def __init__(self, path: Path, cause: Exception | str) -> None:
+        detail = str(cause).strip() or type(cause).__name__
+        super().__init__(
+            f"Corrupt workspace binding file at {path}: {detail}. "
+            "Re-run `notebook_attach` (CLI: `agy-gemini-notebook attach <notebook_id>` "
+            "or select a notebook in the Sidecar panel) to repair it, or fix/remove the file."
+        )
+        self.path = path
+        self.cause = cause
+
+
+_WORKSPACE_URI_SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://")
+_WINDOWS_DRIVE_PREFIX_RE = re.compile(r"^/[A-Za-z]:(?:/|$)")
+
+
+def workspace_path_from_uri(raw: str | Path) -> Path:
+    """Resolve a workspace directory from a local path, `file://` URI, or `vscode-remote://` URI."""
+    if isinstance(raw, Path):
+        return raw.expanduser().resolve()
+
+    raw_str = str(raw).strip()
+    if not raw_str:
+        raise ValueError("Workspace directory must not be empty.")
+
+    scheme_match = _WORKSPACE_URI_SCHEME_RE.match(raw_str)
+    if scheme_match and len(scheme_match.group(1)) >= 2:
+        scheme = scheme_match.group(1).lower()
+        parsed = urlparse(raw_str)
+        if scheme == "file":
+            if parsed.netloc not in ("", "localhost"):
+                raise ValueError(
+                    f"Unsupported non-local file URI host {parsed.netloc!r} in workspace_dir."
+                )
+            decoded = unquote(parsed.path)
+            if not decoded:
+                raise ValueError(f"Invalid empty path in file URI {raw_str!r}.")
+            if _WINDOWS_DRIVE_PREFIX_RE.match(decoded):
+                decoded = decoded[1:]
+            return Path(decoded).expanduser().resolve()
+        if scheme == "vscode-remote":
+            decoded = unquote(parsed.path)
+            if not decoded:
+                raise ValueError(f"Invalid empty path in vscode-remote URI {raw_str!r}.")
+            if _WINDOWS_DRIVE_PREFIX_RE.match(decoded):
+                decoded = decoded[1:]
+            return Path(decoded).expanduser().resolve()
+        raise ValueError(
+            f"Unsupported workspace URI scheme {scheme!r}; expected a local path or 'file://' URI."
+        )
+
+    return Path(raw_str).expanduser().resolve()
+
+
 def validate_workspace_output_path(
     output_path: str | Path,
     workspace_dir: str | Path | None = None,
@@ -335,7 +413,11 @@ class WorkspaceNotebookBinding(BaseModel):
     )
     active_source_ids: list[str] = Field(
         default_factory=list,
-        description="Optional filter of active source IDs within the notebook (empty = all)",
+        description="Optional filter of active source IDs within the notebook (empty = all unless no_active_sources is True)",
+    )
+    no_active_sources: bool | None = Field(
+        default=None,
+        description="True when every grounding source is explicitly unchecked (0 active sources), distinct from an unfiltered notebook",
     )
     aliases: dict[str, str] = Field(
         default_factory=dict,
@@ -408,6 +490,12 @@ class WorkspaceNotebookBinding(BaseModel):
         if v is None or not v.strip():
             return None
         return extract_and_validate_resource_id(v, "gcp_engine_id")
+
+    @model_validator(mode="after")
+    def _normalize_no_active_sources(self) -> WorkspaceNotebookBinding:
+        if self.active_source_ids or not self.no_active_sources:
+            self.no_active_sources = None
+        return self
 
 
 def updated_binding(
@@ -530,10 +618,10 @@ class PluginConfig(BaseModel):
 def resolve_workspace_dir(workspace_dir: str | Path | None = None) -> Path:
     """Resolve the active workspace directory across Antigravity 2, VS Code, or CLI."""
     if workspace_dir:
-        return Path(workspace_dir).expanduser().resolve()
+        return workspace_path_from_uri(workspace_dir)
     env_ws = os.environ.get("AGY_WORKSPACE_DIR") or os.environ.get("VSCODE_WORKSPACE_FOLDER")
     if env_ws:
-        return Path(env_ws).expanduser().resolve()
+        return workspace_path_from_uri(env_ws)
 
     cwd = Path.cwd().resolve()
     home = Path.home().resolve()
@@ -549,7 +637,7 @@ def resolve_workspace_dir(workspace_dir: str | Path | None = None) -> Path:
 
 def get_binding_path(workspace_dir: str | Path | None = None) -> Path:
     """Return the path to `.agents/notebook.json` inside the target workspace."""
-    base = Path(workspace_dir).expanduser().resolve() if workspace_dir else resolve_workspace_dir()
+    base = resolve_workspace_dir(workspace_dir)
     if base == Path("/"):
         raise ValueError("Refusing to use filesystem root '/' as workspace directory.")
     return base / ".agents" / "notebook.json"
@@ -562,8 +650,32 @@ def load_workspace_binding(
     path = get_binding_path(workspace_dir)
     if not path.is_file():
         return None
-    data = json.loads(path.read_text(encoding="utf-8"))
-    return WorkspaceNotebookBinding.model_validate(data)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise TypeError(f"Expected a JSON object, got {type(data).__name__}.")
+        return WorkspaceNotebookBinding.model_validate(data)
+    except (OSError, json.JSONDecodeError, ValidationError, TypeError, ValueError) as exc:
+        raise CorruptWorkspaceBindingError(path, exc) from exc
+
+
+def load_workspace_binding_safe(
+    workspace_dir: str | Path | None = None,
+) -> tuple[WorkspaceNotebookBinding | None, str | None]:
+    """Load the workspace binding without failing when `.agents/notebook.json` is corrupt."""
+    try:
+        return load_workspace_binding(workspace_dir), None
+    except CorruptWorkspaceBindingError as exc:
+        return None, str(exc)
+
+
+def clear_workspace_binding(workspace_dir: str | Path | None = None) -> bool:
+    """Remove `.agents/notebook.json` if present; return True if a file was deleted."""
+    path = get_binding_path(workspace_dir)
+    if path.is_file():
+        path.unlink()
+        return True
+    return False
 
 
 def save_workspace_binding(
@@ -583,7 +695,8 @@ def save_workspace_binding(
 def describe_environment(workspace_dir: str | Path | None = None) -> dict[str, Any]:
     """Return diagnostic status of engines and current workspace notebook binding."""
     cfg = PluginConfig()
-    binding = load_workspace_binding(workspace_dir)
+    resolved_ws = resolve_workspace_dir(workspace_dir)
+    binding, binding_error = load_workspace_binding_safe(resolved_ws)
 
     raw_project_id = cfg.gcp_project_id or (binding.gcp_project_id if binding else None)
     project_id = validate_gcp_project_id(raw_project_id)
@@ -600,9 +713,11 @@ def describe_environment(workspace_dir: str | Path | None = None) -> dict[str, A
     engine_id = cfg.gcp_engine_id or (binding.gcp_engine_id if binding else None)
 
     return {
-        "workspace_dir": str(Path(workspace_dir) if workspace_dir else resolve_workspace_dir()),
-        "binding_file": str(get_binding_path(workspace_dir)),
-        "attached_notebook": binding.model_dump() if binding else None,
+        "workspace_dir": str(resolved_ws),
+        "workspace_name": resolved_ws.name or str(resolved_ws),
+        "binding_file": str(get_binding_path(resolved_ws)),
+        "attached_notebook": binding.model_dump(exclude_none=True) if binding else None,
+        "binding_error": binding_error,
         "google_notebook_v1": {
             "configured": bool(project_id),
             "project_id": project_id,

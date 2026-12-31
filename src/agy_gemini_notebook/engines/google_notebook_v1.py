@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import mimetypes
+import os
 import re
+import sys
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -578,10 +580,38 @@ class GoogleNotebookV1Client:
         return created
 
 
+_OAUTH_URL_RE = re.compile(
+    r"https://accounts\.google\.com/[^\s\"'<>]+|https://[^\s\"'<>]*oauth[^\s\"'<>]*",
+    re.IGNORECASE,
+)
+
+
+async def _drain_stream_to_prompt(
+    stream: asyncio.StreamReader | None,
+    chunks: list[bytes],
+    prompt_stream: Any,
+) -> None:
+    """Stream subprocess output chunks immediately so headless OAuth URLs appear before stdin."""
+    if stream is None:
+        return
+    while True:
+        chunk = await stream.read(256)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        if prompt_stream is not None:
+            with suppress(Exception):
+                prompt_stream.write(chunk.decode("utf-8", errors="replace"))
+                prompt_stream.flush()
+
+
 async def official_api_login(
     project_id: str | None = None,
     no_launch_browser: bool = False,
     enable_service: bool = True,
+    *,
+    interactive_stdin: bool | None = None,
+    prompt_stream: Any = None,
 ) -> dict[str, Any]:
     """Authenticate Application Default Credentials for the official Gemini Notebook API v1."""
     cfg = PluginConfig()
@@ -612,18 +642,60 @@ async def official_api_login(
     if no_launch_browser:
         cmd.append("--no-launch-browser")
 
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    stdout_b, stderr_b = await proc.communicate()
+    oauth_url: str | None = None
+    is_interactive = False
+    if no_launch_browser:
+        stream_out = prompt_stream if prompt_stream is not None else sys.stderr
+        is_interactive = (
+            interactive_stdin
+            if interactive_stdin is not None
+            else bool(
+                sys.stdin is not None
+                and not getattr(sys.stdin, "closed", True)
+                and hasattr(sys.stdin, "isatty")
+                and sys.stdin.isatty()
+            )
+        )
+        sub_env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdin=None if is_interactive else asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=sub_env,
+        )
+        proc_stdout = getattr(proc, "stdout", None)
+        proc_stderr = getattr(proc, "stderr", None)
+        if proc_stdout is None and proc_stderr is None:
+            stdout_b, stderr_b = await proc.communicate()
+        else:
+            out_chunks: list[bytes] = []
+            err_chunks: list[bytes] = []
+            await asyncio.gather(
+                _drain_stream_to_prompt(proc_stdout, out_chunks, stream_out),
+                _drain_stream_to_prompt(proc_stderr, err_chunks, stream_out),
+                proc.wait(),
+            )
+            stdout_b = b"".join(out_chunks)
+            stderr_b = b"".join(err_chunks)
+    else:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout_b, stderr_b = await proc.communicate()
+
     out_txt = stdout_b.decode("utf-8", errors="replace").strip()
     err_txt = stderr_b.decode("utf-8", errors="replace").strip()
+    combined = "\n".join(part for part in (out_txt, err_txt) if part)
+    match = _OAUTH_URL_RE.search(combined)
+    if match:
+        oauth_url = match.group(0)
 
     clear_adc_token_cache()
     if proc.returncode != 0:
-        return {
+        failure: dict[str, Any] = {
             "status": "login_failed",
             "authenticated": False,
             "engine": "google_notebook_v1",
@@ -632,10 +704,18 @@ async def official_api_login(
             "return_code": proc.returncode,
             "error": err_txt or out_txt or "`gcloud auth application-default login` failed.",
         }
+        if oauth_url:
+            failure["oauth_url"] = oauth_url
+        if no_launch_browser and not is_interactive:
+            failure["remediation"] = (
+                "Open the `oauth_url` or run `agy-gemini-notebook login --official-api "
+                "--no-launch-browser` in an interactive terminal to enter the verification code."
+            )
+        return failure
 
     refreshed_cfg = PluginConfig(gcp_project_id=effective_project)
     token_ok = refreshed_cfg.has_notebook_v1_token()
-    return {
+    result: dict[str, Any] = {
         "status": "authenticated" if token_ok else "login_incomplete",
         "authenticated": token_ok,
         "engine": "google_notebook_v1",
@@ -650,3 +730,6 @@ async def official_api_login(
             "at least once before creating notebooks via v1."
         ),
     }
+    if oauth_url:
+        result["oauth_url"] = oauth_url
+    return result

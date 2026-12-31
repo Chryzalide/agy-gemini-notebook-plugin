@@ -14,7 +14,7 @@ from typing import Any
 from agy_gemini_notebook.config import (
     PluginConfig,
     WorkspaceNotebookBinding,
-    load_workspace_binding,
+    load_workspace_binding_safe,
 )
 from agy_gemini_notebook.engines.gcp_enterprise_rest import GcpNotebookEnterpriseClient
 from agy_gemini_notebook.engines.google_notebook_v1 import GoogleNotebookV1Client
@@ -94,6 +94,7 @@ class EngineBundle:
     binding: WorkspaceNotebookBinding | None
     config: PluginConfig
     strict_official_only: bool
+    binding_error: str | None = None
 
 
 def normalize_engine_preference(raw: str | None) -> str:
@@ -111,7 +112,7 @@ def normalize_engine_preference(raw: str | None) -> str:
 def build_engine_bundle(workspace_dir: str | None = None) -> EngineBundle:
     """Construct the three engine clients using env config + `.agents/notebook.json`."""
     cfg = PluginConfig()
-    binding = load_workspace_binding(workspace_dir)
+    binding, binding_error = load_workspace_binding_safe(workspace_dir)
 
     consumer_v1 = GoogleNotebookV1Client(
         config=cfg,
@@ -135,6 +136,7 @@ def build_engine_bundle(workspace_dir: str | None = None) -> EngineBundle:
         binding=binding,
         config=cfg,
         strict_official_only=strict,
+        binding_error=binding_error,
     )
 
 

@@ -1,6 +1,6 @@
 # 📓 Gemini Notebook by Chryzalide (`agy-gemini-notebook-plugin`)
 
-![Version](https://img.shields.io/badge/version-v1.6.1-blue)
+![Version](https://img.shields.io/badge/version-v1.7.0-blue)
 [![PyPI](https://img.shields.io/pypi/v/agy-gemini-notebook-plugin?color=3776AB&logo=pypi&logoColor=white)](https://pypi.org/project/agy-gemini-notebook-plugin/)
 [![CI](https://github.com/Chryzalide/agy-gemini-notebook-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/Chryzalide/agy-gemini-notebook-plugin/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)
@@ -40,7 +40,7 @@ Google's official `notebook.googleapis.com` Public Preview is a welcome step for
 
 ### Why Official-First, Workspace-Bound & 24 Consolidated Tools?
 
-| Capability / Dimension | Official Google API & Remote MCP (`notebook.googleapis.com`) | Typical Unofficial RPC-Only MCP Wrappers | **Gemini Notebook by Chryzalide (`v1.6.1`)** |
+| Capability / Dimension | Official Google API & Remote MCP (`notebook.googleapis.com`) | Typical Unofficial RPC-Only MCP Wrappers | **Gemini Notebook by Chryzalide (`v1.7.0`)** |
 | :--- | :--- | :--- | :--- |
 | **API Compliance & Strict Mode** | 100% official `v1` preview (no local MCP file upload) | Unofficial `batchexecute` RPCs only | **Official-First Tri-Engine** (`v1` + `v1alpha` + optional `NOTEBOOK_STRICT_OFFICIAL_ONLY=1`) |
 | **Account Coverage** | Personal Google Accounts only | Personal consumer accounts (`notebooklm.google.com`) | **Both Personal & Workspace/Enterprise** (`GCP_PROJECT_ID` + `GCP_PROJECT_NUMBER`) |
@@ -349,7 +349,7 @@ agy-gemini-notebook setup --target codex --scope user
 agy-gemini-notebook setup --target all --scope user --dry-run
 ```
 
-If you prefer adding the server manually to `.vscode/mcp.json` (or `.cursor/mcp.json`), authentication is stored centrally in `~/.notebooklm/storage_state.json` (or OS keyring / `gcloud`), so **connecting your session once works simultaneously across Antigravity 2, VS Code, Cursor, Claude Code, Codex, and the CLI**:
+If you prefer adding the server manually to `.vscode/mcp.json` (or `.cursor/mcp.json`), authentication is stored centrally in your user configuration directory (e.g., `~/.config/agy-gemini-notebook/notebooklm-auth/profiles/<name>/storage_state.json`, or `NOTEBOOKLM_HOME`, OS keyring, or `gcloud`), so **connecting your session once works simultaneously across Antigravity 2, VS Code, Cursor, Claude Code, Codex, and the CLI**:
 
 ```json
 {
@@ -463,6 +463,27 @@ agy-gemini-notebook artifacts revise-slide <artifact_id> --slide-index 0 --promp
 ## 📦 Versioning & Changelog
 
 This project follows strict, transparent versioning. **Every version update and change made to the repository must be documented, explained, and recorded in this section of `README.md`** (and kept synchronized across `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`).
+
+### `v1.7.0` (2026-12-31) — Sidecar Reliability, Headless Login, JSONC Installer, Wheel Hygiene & Workspace Resilience
+
+- **Sidecar Open-Workspace Targeting (`sidecars/notebook_context_panel/server.py`, `sidecars/notebook_context_panel/ui.html`, `src/agy_gemini_notebook/config.py`)**:
+  - **Why**: Antigravity launches the Sidecar from `sidecars/notebook_context_panel/` without `AGY_WORKSPACE_DIR`, causing notebooks attached from the panel to bind to the plugin repository instead of the user's open project.
+  - **How**: Added `workspace_path_from_uri()` (`file://` and `vscode-remote://` decoding) in `config.py`, wired `window.sidecar.getWorkspaceUris()` and `onWorkspaceChange()` in `ui.html` (showing the active workspace name, a multi-root folder selector, and a `✕ Detach` button), added `POST /api/detach`, and guarded `server.py` against treating `SIDECAR_DIR` as a writable workspace when unscoped.
+- **Sidecar `.venv` Python Re-Exec & ABI Safety (`sidecars/notebook_context_panel/server.py`)**:
+  - **Why**: Launching `server.py` with system `python3` while adding `.venv/lib/python*/site-packages` to `sys.path` caused crashes whenever `.venv` and system Python had different minor versions (e.g. 3.13 vs 3.12), and the legacy `notebooklm.py` shim in `SIDECAR_DIR` could shadow the `notebooklm` package.
+  - **How**: Removed `SIDECAR_DIR` from `sys.path`, re-execed `server.py` under `.venv`'s Python using the unresolved symlink path (preserving `pyvenv.cfg` activation), guarded against recursion with `_AGY_SIDECAR_VENV_REEXEC=1`, and restricted fallback `site-packages` lookup strictly to the matching Python `major.minor` version.
+- **Headless `--no-launch-browser` OAuth URL Streaming (`src/agy_gemini_notebook/engines/google_notebook_v1.py`)**:
+  - **Why**: `gcloud auth application-default login --no-launch-browser` buffered output inside `communicate()` while waiting on stdin, hiding the OAuth URL and hanging non-interactive callers.
+  - **How**: Streamed stdout/stderr chunks immediately to `stderr` (or `prompt_stream`) before stdin is read, used `DEVNULL` when stdin is non-interactive, and extracted/returned `oauth_url` (with actionable `remediation` when non-interactive).
+- **JSONC Multi-Harness Merging & Resilient `scripts/setup.sh` (`src/agy_gemini_notebook/harness_setup.py`, `scripts/setup.sh`)**:
+  - **Why**: `setup --target all` failed on VS Code `mcp.json` files containing JSONC comments or trailing commas, and `scripts/setup.sh` blindly reused an incomplete `.venv` after a failed first run (and still created `.notebooklm-auth` inside the repo).
+  - **How**: Added lexical `strip_jsonc()` / `loads_jsonc()` (preserving string literals and rejecting unterminated block comments) in `harness_setup.py`, added `venv_is_healthy()` repair checks and `uv pip install` support to `scripts/setup.sh`, and removed creation of `.notebooklm-auth` inside the repository.
+- **PyPI Wheel `doctor` Accuracy & Per-User Session Storage (`src/agy_gemini_notebook/doctor.py`, `src/agy_gemini_notebook/auth_store.py`, `src/agy_gemini_notebook/engines/rpc_bridge.py`, `.github/workflows/release.yml`)**:
+  - **Why**: `doctor` falsely reported a failing missing Sidecar when running from an installed PyPI wheel, and Engine 2 defaulted to `PLUGIN_ROOT / ".notebooklm-auth"` (inside Python's package directory on wheel installs).
+  - **How**: Updated `doctor.py` to distinguish checkout vs. wheel installs (`sidecar.status` and `antigravity.plugin_symlink` report `info`, `environment.python_runtime` reports `pass` on healthy wheels, and `release.yml` verifies this in the wheel smoke test), moved default Engine 2 storage to a dedicated per-user directory (`~/.config/agy-gemini-notebook/notebooklm-auth` or platform equivalent via `default_user_auth_dir()`), and removed the duplicate copy into `~/.notebooklm` during login.
+- **Resilient Workspace State, Deleted Notebooks & Empty Source Filter (`src/agy_gemini_notebook/config.py`, `src/agy_gemini_notebook/engines/router.py`, `src/agy_gemini_notebook/mcp_server.py`, `src/agy_gemini_notebook/engines/gcp_enterprise_rest.py`, `src/agy_gemini_notebook/engines/rpc_bridge.py`, `sidecars/notebook_context_panel/`)**:
+  - **Why**: A corrupt `.agents/notebook.json` blocked unrelated tools, deleting an attached notebook left a dangling binding, and unchecking the last active grounding source collapsed to `active_source_ids: []` (re-enabling all sources).
+  - **How**: Added `CorruptWorkspaceBindingError`, `load_workspace_binding_safe()`, and `clear_workspace_binding()` so status/list/explicit-ID calls keep working and `notebook_attach` repairs corrupt bindings; added `NotebookNotFoundError` translation across Engine 1b and Engine 2, automatic detachment on `notebook_delete`, and visible `Missing / Deleted` UI state in the Sidecar; and added `no_active_sources: true` to distinguish "0 sources active" from "all sources active" across `.agents/notebook.json`, `mcp_server.py`, `server.py`, and `ui.html`.
 
 ### `v1.6.1` (2026-12-28) — Safe Sharing, Project-Only Files & Visible Refusals
 

@@ -3,7 +3,7 @@
 When this plugin (`gemini-notebook` / **Gemini Notebook by Chryzalide**) is enabled in Antigravity 2 or configured in an IDE workspace:
 
 1. **First-Time Setup & Workspace Notebook Awareness (Official-First)**:
-   - Check if the active workspace contains a `.agents/notebook.json` binding (or call `notebook_status` / `notebook_invoke` from `gemini_notebook_mcp`).
+   - Check if the active workspace contains a `.agents/notebook.json` binding (or call `notebook_status` / `notebook_invoke` from `gemini_notebook_mcp`). If `notebook_status` reports `binding_error` or a tool returns `status: "notebook_not_found"` with `stale_workspace_binding: true`, repair the binding with `notebook_attach` (or remove `.agents/notebook.json`). If a query returns `status: "no_active_sources"`, inform the user that all grounding sources are unchecked.
    - If `notebook_status` reports `setup_ready: false` (or a tool returns `status: "auth_required"`), prioritize official authentication first:
      - **Engine 1a (Official Consumer API v1 — personal Google Accounts)**: `notebook_login(official_api=True, project_id="<GCP_PROJECT_ID>")`.
      - **Engine 1b (Official Enterprise v1alpha — Workspace)**: `notebook_login(gcloud=True)` + `GCP_PROJECT_NUMBER`.

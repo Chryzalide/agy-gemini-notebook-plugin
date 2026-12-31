@@ -82,7 +82,7 @@ This document tracks the remaining engineering, testing, and integration tasks r
 
 ---
 
-## 5. Multi-Session Handoff & Incremental Roadmap (`v1.2.0` – `v1.6.1`)
+## 5. Multi-Session Handoff & Incremental Roadmap (`v1.2.0` – `v1.7.0`)
 
 This section serves as a **self-contained handoff specification** so a new Antigravity 2 session can implement each remaining lot directly without re-investigating prior architectural decisions.
 
@@ -165,3 +165,14 @@ This section serves as a **self-contained handoff specification** so a new Antig
 - [x] Enterprise answers labelled with `answer_scope: "discovery_engine_app"` and a `warning`.
 - [x] Sidecar server and `ui.html` show every refusal with its reason; downloads never replace a file.
 - [x] One regression test per defect in `tests/test_lot6_safety.py` (with `tests/panel_harness.js` for `ui.html`), including a check of every README command.
+
+---
+
+### Lot 7 (`v1.7.0`) — Sidecar Reliability, Headless Login, JSONC Installer, Wheel Hygiene & Workspace Resilience — ✅ COMPLETED
+- [x] Antigravity Sidecar targets the open workspace via `getWorkspaceUris()` and `onWorkspaceChange()`, supports `file://` and `vscode-remote://` URIs, guards against unscoped `SIDECAR_DIR` CWD mutations, and displays the active workspace name (plus multi-root selector and `✕ Detach` control).
+- [x] Sidecar `server.py` strips `SIDECAR_DIR` from `sys.path`, re-execs under `.venv`'s Python (unresolved symlink path to preserve `pyvenv.cfg`), and restricts `site-packages` fallback strictly to matching Python `major.minor` versions.
+- [x] Headless `official_api_login(no_launch_browser=True)` streams stdout/stderr chunks immediately so the OAuth URL appears before waiting on stdin, avoids reading stdin in non-interactive callers, and returns `oauth_url`.
+- [x] Multi-harness JSON installer (`harness_setup.py`) parses JSONC (`//`, `/* ... */`, trailing commas, BOM) cleanly, and `scripts/setup.sh` verifies `.venv` health (`venv_is_healthy`), repairs incomplete environments, and uses `uv pip install` when `uv` is available.
+- [x] PyPI wheel installs report `sidecar.status` and `antigravity.plugin_symlink` as `"info"` (and `environment.python_runtime` as `"pass"`) in `doctor`, and Engine 2 stores default sessions in a dedicated per-user config directory (`~/.config/agy-gemini-notebook/notebooklm-auth` / platform equivalent) instead of inside the package directory.
+- [x] Resilient workspace state: corrupt `.agents/notebook.json` raises `CorruptWorkspaceBindingError` with clear recovery steps while keeping `status`/`list`/explicit-ID tools usable and repairable via `attach`; deleted attached notebooks detach automatically on `notebook_delete` and return `notebook_not_found` (`stale_workspace_binding: true`) across engines; unchecking the last active source persists `no_active_sources: true` instead of re-enabling all sources.
+- [x] Added dedicated regression test suite in `tests/test_lot7_reliability.py` and verified wheel `doctor` status in `.github/workflows/release.yml`.

@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import stat
+import sys
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
@@ -25,7 +26,39 @@ from typing import Any
 from agy_gemini_notebook.config import extract_and_validate_resource_id
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent.parent
-DEFAULT_FALLBACK_AUTH_DIR = PLUGIN_ROOT / ".notebooklm-auth"
+
+
+def default_user_auth_dir() -> Path:
+    """Return the dedicated per-user directory for Engine 2 session storage."""
+    explicit_home = os.environ.get("NOTEBOOKLM_HOME", "").strip()
+    if explicit_home:
+        return Path(explicit_home).expanduser()
+    if os.name == "nt":
+        local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+        base = (
+            Path(local_app_data).expanduser()
+            if local_app_data
+            else (Path.home() / "AppData" / "Local")
+        )
+        return base / "agy-gemini-notebook" / "notebooklm-auth"
+    if sys.platform == "darwin" and not os.environ.get("XDG_CONFIG_HOME", "").strip():
+        return Path.home() / "Library" / "Application Support" / "agy-gemini-notebook" / "notebooklm-auth"
+    xdg_config = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg_config).expanduser() if xdg_config else (Path.home() / ".config")
+    return base / "agy-gemini-notebook" / "notebooklm-auth"
+
+
+_INITIAL_DEFAULT_FALLBACK_AUTH_DIR = default_user_auth_dir()
+DEFAULT_FALLBACK_AUTH_DIR = _INITIAL_DEFAULT_FALLBACK_AUTH_DIR
+
+
+def resolve_fallback_auth_dir(explicit: Path | None = None) -> Path:
+    """Resolve the active fallback auth directory, honoring explicit paths and test patches."""
+    if explicit is not None:
+        return explicit
+    if DEFAULT_FALLBACK_AUTH_DIR != _INITIAL_DEFAULT_FALLBACK_AUTH_DIR:
+        return DEFAULT_FALLBACK_AUTH_DIR
+    return default_user_auth_dir()
 KEYRING_SERVICE_NAME = "agy-gemini-notebook"
 STORAGE_BACKEND_ENV_VAR = "NOTEBOOKLM_STORAGE_BACKEND"
 DEFAULT_STORAGE_BACKEND = "file"
@@ -244,13 +277,13 @@ def discover_storage_files(
             candidates.append(Path(p))
 
     default_home = Path(os.environ.get("NOTEBOOKLM_HOME", "~/.notebooklm")).expanduser()
-    eff_fallback = fallback_dir if fallback_dir is not None else DEFAULT_FALLBACK_AUTH_DIR
+    eff_fallback = resolve_fallback_auth_dir(fallback_dir)
     candidates.extend(
         [
-            default_home / "profiles" / prof / "storage_state.json",
-            default_home / "storage_state.json",
             eff_fallback / "profiles" / prof / "storage_state.json",
             eff_fallback / "storage_state.json",
+            default_home / "profiles" / prof / "storage_state.json",
+            default_home / "storage_state.json",
         ]
     )
 
@@ -274,8 +307,10 @@ def default_user_storage_file(
     if storage_path:
         return Path(storage_path).expanduser()
     prof = normalize_profile_name(profile)
-    default_home = Path(os.environ.get("NOTEBOOKLM_HOME", "~/.notebooklm")).expanduser()
-    return default_home / "profiles" / prof / "storage_state.json"
+    explicit_home = os.environ.get("NOTEBOOKLM_HOME", "").strip()
+    if explicit_home:
+        return Path(explicit_home).expanduser() / "profiles" / prof / "storage_state.json"
+    return resolve_fallback_auth_dir() / "profiles" / prof / "storage_state.json"
 
 
 def write_storage_file_atomic(
@@ -578,8 +613,7 @@ def migrate_to_file(
 
     cleaned = validate_storage_state_json(secret)
     target = default_user_storage_file(profile=prof, storage_path=storage_path)
-    default_home = Path(os.environ.get("NOTEBOOKLM_HOME", "~/.notebooklm")).expanduser()
-    base_dir = default_home if storage_path is None else None
+    base_dir = target.parent.parent.parent if storage_path is None else None
     written_path = write_storage_file_atomic(target, cleaned, base_dir=base_dir)
 
     # Verify written file before deleting keyring entry

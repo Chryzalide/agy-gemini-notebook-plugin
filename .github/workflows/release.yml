@@ -95,7 +95,7 @@ jobs:
                   assert not any(bad in member for bad in forbidden_parts), f"Forbidden file in sdist: {member}"
           PY
 
-      - name: Smoke test installed wheel CLI (--ai & setup --dry-run)
+      - name: Smoke test installed wheel CLI (--ai, setup --dry-run & doctor)
         run: |
           uv venv /tmp/wheel-smoke
           uv pip install --python /tmp/wheel-smoke/bin/python dist/*.whl
@@ -104,6 +104,7 @@ jobs:
           mkdir -p /tmp/wheel-ws
           /tmp/wheel-smoke/bin/agy-gemini-notebook -w /tmp/wheel-ws setup --target vscode --scope workspace --dry-run > /tmp/wheel-setup.json
           /tmp/wheel-smoke/bin/agy-gemini-notebook setup --target cursor --scope workspace --dry-run -w /tmp/wheel-ws > /dev/null
+          /tmp/wheel-smoke/bin/agy-gemini-notebook -w /tmp/wheel-ws doctor --no-gcloud-service-check > /tmp/wheel-doctor.json || true
           python3 - <<'PY'
           import json
           import pathlib
@@ -114,6 +115,10 @@ jobs:
           assert payload["harness_setup"]["skill"]["source"] == "wheel_asset"
           assert payload["harness_setup"]["skill"]["action"] == "would_create"
           assert not list(pathlib.Path("/tmp/wheel-ws").iterdir())
+
+          doctor = json.loads(pathlib.Path("/tmp/wheel-doctor.json").read_text(encoding="utf-8"))
+          by_id = {c["id"]: c for c in doctor["checks"]}
+          assert by_id["sidecar.status"]["status"] == "info", by_id["sidecar.status"]
           print("Wheel smoke test passed cleanly!")
           PY
 

@@ -34,10 +34,14 @@ from agy_gemini_notebook.auth_store import (
     keyring_username,
 )
 from agy_gemini_notebook.config import (
+    NotebookNotFoundError,
     OutputFileExistsError,
+    clear_workspace_binding,
     describe_environment,
     extract_and_validate_resource_id,
+    get_binding_path,
     load_workspace_binding,
+    load_workspace_binding_safe,
     save_workspace_binding,
     updated_binding,
     validate_gcp_project_id,
@@ -105,21 +109,88 @@ def _auth_error_response(exc: Exception, engine: str = "rpc_bridge") -> dict[str
     }
 
 
-def _v1_error_response(exc: GoogleNotebookV1Error) -> dict[str, Any]:
+def _v1_error_response(
+    exc: GoogleNotebookV1Error,
+    *,
+    notebook_id: str | None = None,
+    workspace_dir: str | None = None,
+) -> dict[str, Any]:
     """Return a structured, non-crashing MCP response for `GoogleNotebookV1Error`."""
     if exc.code == "auth_required":
         resp = _auth_error_response(exc, engine="google_notebook_v1")
         if exc.remediation:
             resp["remediation"] = exc.remediation
         return resp
-    return {
+    remediation = exc.remediation
+    stale_binding = False
+    if exc.status_code == 404 and notebook_id:
+        binding, _ = load_workspace_binding_safe(workspace_dir)
+        if binding and _extract_notebook_id(binding.notebook_id) == notebook_id:
+            stale_binding = True
+            suffix = (
+                " If this attached notebook was deleted, attach another notebook via "
+                "`notebook_attach`."
+            )
+            remediation = f"{remediation}{suffix}" if remediation else suffix.strip()
+    resp = {
         "status": "official_api_error",
         "code": exc.code,
         "http_status": exc.status_code,
         "engine": "google_notebook_v1",
         "compliance_status": "official_google_api_preview",
         "error": str(exc),
-        "remediation": exc.remediation,
+        "remediation": remediation,
+        "sidecar_link": SIDECAR_URI,
+    }
+    if stale_binding:
+        resp["stale_workspace_binding"] = True
+    return resp
+
+
+def _notebook_not_found_response(
+    exc: Exception,
+    target_id: str,
+    engine: str = "rpc_bridge",
+    workspace_dir: str | None = None,
+) -> dict[str, Any]:
+    """Return a structured response when a notebook was deleted or does not exist remotely."""
+    binding, _ = load_workspace_binding_safe(workspace_dir)
+    is_attached = bool(binding and _extract_notebook_id(binding.notebook_id) == target_id)
+    return {
+        "status": "notebook_not_found",
+        "notebook_id": target_id,
+        "stale_workspace_binding": is_attached,
+        "binding_file": str(get_binding_path(workspace_dir)) if is_attached else None,
+        "engine": engine,
+        "compliance_status": COMPLIANCE_BY_ENGINE.get(engine, "unofficial_rpc_grey_area"),
+        "error": (
+            f"Attached notebook {target_id!r} was not found (it may have been deleted remotely). {exc}"
+            if is_attached
+            else str(exc)
+        ),
+        "remediation": (
+            "Attach a different notebook with `notebook_attach` (CLI: `agy-gemini-notebook attach <id>`), "
+            "create a new one with `notebook_create`, or remove `.agents/notebook.json`."
+            if is_attached
+            else "Call `notebook_list` to verify available notebook IDs."
+        ),
+        "sidecar_link": SIDECAR_URI,
+    }
+
+
+def _no_active_sources_response(target_id: str) -> dict[str, Any]:
+    """Return a structured response when all grounding sources are explicitly unchecked."""
+    return {
+        "status": "no_active_sources",
+        "notebook_id": target_id,
+        "error": (
+            "All grounding sources are currently unchecked in `.agents/notebook.json` "
+            "(`no_active_sources: true`)."
+        ),
+        "remediation": (
+            "Enable at least one source in the Sidecar Grounding Sources Filter, "
+            "pass explicit `source_ids=[...]`, or re-attach the notebook."
+        ),
         "sidecar_link": SIDECAR_URI,
     }
 
@@ -178,12 +249,13 @@ def _resolve_notebook_id(
     workspace_dir: str | None = None,
 ) -> str:
     """Resolve `notebook_id` from explicit argument, workspace alias, or `.agents/notebook.json`."""
-    binding = load_workspace_binding(workspace_dir)
     if notebook_id:
         candidate = notebook_id.strip()
+        binding, _ = load_workspace_binding_safe(workspace_dir)
         if binding and candidate in binding.aliases:
             return _extract_notebook_id(binding.aliases[candidate])
         return _extract_notebook_id(candidate)
+    binding = load_workspace_binding(workspace_dir)
     if binding and binding.notebook_id:
         return _extract_notebook_id(binding.notebook_id)
     raise ValueError(
@@ -211,10 +283,10 @@ async def _resolve_notebook_target_async(
     workspace_dir: str | None = None,
 ) -> str:
     """Resolve a notebook ID from an explicit ID, workspace alias, or fuzzy notebook title."""
-    binding = load_workspace_binding(workspace_dir)
     if not target:
         return _resolve_notebook_id(None, workspace_dir=workspace_dir)
 
+    binding, _ = load_workspace_binding_safe(workspace_dir)
     cleaned = target.strip()
     if binding:
         if cleaned in binding.aliases:
@@ -354,7 +426,7 @@ async def notebook_attach(
     `strict_official_only` for Official-First routing. Other settings already in the file, such as
     the Google Cloud region, are kept.
     """
-    existing = load_workspace_binding(workspace_dir)
+    existing, prev_error = load_workspace_binding_safe(workspace_dir)
     aliases = dict(existing.aliases) if existing and existing.aliases else {}
     clean_id = _extract_notebook_id(notebook_id)
     if alias:
@@ -375,6 +447,7 @@ async def notebook_attach(
         title=title or (existing.title if existing and existing.notebook_id == clean_id else None),
         engine=engine if engine != "auto" else (existing.engine if existing else "auto"),
         active_source_ids=active_source_ids if active_source_ids is not None else [],
+        no_active_sources=None,
         aliases=aliases,
         gcp_project_id=resolved_project_id,
         strict_official_only=resolved_strict,
@@ -382,12 +455,15 @@ async def notebook_attach(
         or (existing.gcp_project_number if existing else None),
     )
     saved_path = save_workspace_binding(binding, workspace_dir)
-    return {
+    response: dict[str, Any] = {
         "status": "attached",
         "binding_file": str(saved_path),
         "binding": binding.model_dump(exclude_none=True),
         "sidecar_link": SIDECAR_URI,
     }
+    if prev_error is not None:
+        response["repaired_corrupt_binding"] = True
+    return response
 
 
 @mcp.tool()
@@ -425,7 +501,13 @@ async def notebook_invoke(
             engine=engine,
             workspace_dir=workspace_dir,
         )
-        if details.get("status") in ("auth_required", "official_api_error", "official_api_limitation"):
+        if details.get("status") in (
+            "auth_required",
+            "official_api_error",
+            "official_api_limitation",
+            "notebook_not_found",
+            "no_active_sources",
+        ):
             return details
         result["notebook"] = details
     if question:
@@ -435,7 +517,12 @@ async def notebook_invoke(
             engine=engine,
             workspace_dir=workspace_dir,
         )
-        if qa.get("status") in ("auth_required", "official_api_error"):
+        if qa.get("status") in (
+            "auth_required",
+            "official_api_error",
+            "notebook_not_found",
+            "no_active_sources",
+        ):
             return qa
         result["query_result"] = qa
     return result
@@ -516,7 +603,9 @@ async def notebook_get(
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
         return res
     except GoogleNotebookV1Error as exc:
-        return _v1_error_response(exc)
+        return _v1_error_response(exc, notebook_id=target_id, workspace_dir=workspace_dir)
+    except NotebookNotFoundError as exc:
+        return _notebook_not_found_response(exc, target_id, selected_engine, workspace_dir)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, selected_engine)
 
@@ -556,7 +645,7 @@ async def notebook_create(
 
     notebook_id = created.get("notebookId") or created.get("name", "").split("/")[-1]
     if attach_to_workspace and notebook_id:
-        existing = load_workspace_binding(workspace_dir)
+        existing, _ = load_workspace_binding_safe(workspace_dir)
         aliases = dict(existing.aliases) if existing and existing.aliases else {}
         if alias:
             aliases[alias.strip()] = notebook_id
@@ -567,6 +656,7 @@ async def notebook_create(
                 title=title,
                 engine=selected_engine if engine != "auto" else (existing.engine if existing else "auto"),
                 active_source_ids=[],
+                no_active_sources=None,
                 aliases=aliases,
                 gcp_project_id=bundle.consumer_v1.project_id or (existing.gcp_project_id if existing else None),
                 strict_official_only=bundle.strict_official_only,
@@ -619,17 +709,35 @@ async def notebook_delete(
     try:
         if selected_engine == "gcp_enterprise_rest":
             res = await bundle.enterprise.batch_delete_notebooks(clean_ids)
-            return {
+            out: dict[str, Any] = {
                 "engine": "gcp_enterprise_rest",
                 "compliance_status": "official_google_cloud_api",
                 "deleted": clean_ids,
                 "result": res,
             }
-        res = await bundle.rpc.delete_notebooks(clean_ids)
-        res.setdefault("compliance_status", "unofficial_rpc_grey_area")
-        return res
+        else:
+            out = await bundle.rpc.delete_notebooks(clean_ids)
+            out.setdefault("compliance_status", "unofficial_rpc_grey_area")
+    except NotebookNotFoundError as exc:
+        return _notebook_not_found_response(exc, clean_ids[0], selected_engine, workspace_dir)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, selected_engine)
+
+    deleted_set = set(clean_ids)
+    binding, _ = load_workspace_binding_safe(workspace_dir)
+    if binding:
+        remaining_aliases = {
+            k: v
+            for k, v in binding.aliases.items()
+            if _extract_notebook_id(v) not in deleted_set
+        }
+        if _extract_notebook_id(binding.notebook_id) in deleted_set:
+            clear_workspace_binding(workspace_dir)
+            out["detached_from_workspace"] = True
+        elif remaining_aliases != binding.aliases:
+            binding.aliases = remaining_aliases
+            save_workspace_binding(binding, workspace_dir)
+    return out
 
 
 @mcp.tool()
@@ -656,12 +764,14 @@ async def notebook_rename(
             res = await bundle.rpc.rename_notebook(target_id, new_title)
             res.setdefault("compliance_status", "unofficial_rpc_grey_area")
     except GoogleNotebookV1Error as exc:
-        return _v1_error_response(exc)
+        return _v1_error_response(exc, notebook_id=target_id, workspace_dir=workspace_dir)
+    except NotebookNotFoundError as exc:
+        return _notebook_not_found_response(exc, target_id, selected_engine, workspace_dir)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, selected_engine)
 
-    binding = load_workspace_binding(workspace_dir)
-    if binding and binding.notebook_id == target_id:
+    binding, _ = load_workspace_binding_safe(workspace_dir)
+    if binding and _extract_notebook_id(binding.notebook_id) == target_id:
         binding.title = new_title
         save_workspace_binding(binding, workspace_dir=workspace_dir)
     return res
@@ -747,6 +857,8 @@ async def notebook_share(
             res = await bundle.rpc.share_notebook(notebook_id=target_id, public=bool(public))
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
         return res
+    except NotebookNotFoundError as exc:
+        return _notebook_not_found_response(exc, target_id, selected_engine, workspace_dir)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, selected_engine)
 
@@ -807,7 +919,9 @@ async def notebook_sync_files(
                 )
             results.append({"file": fpath, "result": res})
     except GoogleNotebookV1Error as exc:
-        return _v1_error_response(exc)
+        return _v1_error_response(exc, notebook_id=target_id, workspace_dir=workspace_dir)
+    except NotebookNotFoundError as exc:
+        return _notebook_not_found_response(exc, target_id, selected_engine, workspace_dir)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, selected_engine)
 
@@ -900,7 +1014,7 @@ async def notebook_add_source(
         except UnsupportedOfficialOperationError:
             return official_api_limitation_response(cap, strict_official_only=bundle.strict_official_only)
         except GoogleNotebookV1Error as exc:
-            return _v1_error_response(exc)
+            return _v1_error_response(exc, notebook_id=target_id, workspace_dir=workspace_dir)
 
     try:
         res = await bundle.rpc.add_source(
@@ -913,6 +1027,8 @@ async def notebook_add_source(
         )
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
         return res
+    except NotebookNotFoundError as exc:
+        return _notebook_not_found_response(exc, target_id, "rpc_bridge", workspace_dir)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, "rpc_bridge")
 
@@ -971,6 +1087,8 @@ async def notebook_delete_sources(
         res = await bundle.rpc.delete_sources(notebook_id=target_id, source_ids=clean_source_ids)
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
         return res
+    except NotebookNotFoundError as exc:
+        return _notebook_not_found_response(exc, target_id, selected_engine, workspace_dir)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, selected_engine)
 
@@ -985,10 +1103,15 @@ async def notebook_search_sources(
 ) -> dict[str, Any]:
     """Search indexed passages across a Gemini Notebook's sources and return ranked chunks."""
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
+    if source_ids is not None and len(source_ids) == 0:
+        return _no_active_sources_response(target_id)
     if source_ids is None:
-        binding = load_workspace_binding(workspace_dir)
-        if binding and binding.notebook_id == target_id and binding.active_source_ids:
-            source_ids = binding.active_source_ids
+        binding, _ = load_workspace_binding_safe(workspace_dir)
+        if binding and _extract_notebook_id(binding.notebook_id) == target_id:
+            if binding.no_active_sources:
+                return _no_active_sources_response(target_id)
+            if binding.active_source_ids:
+                source_ids = binding.active_source_ids
 
     selected_engine, bundle = resolve_engine_for_capability(
         OperationCapability.SEARCH_SOURCES,
@@ -1007,6 +1130,8 @@ async def notebook_search_sources(
         )
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
         return res
+    except NotebookNotFoundError as exc:
+        return _notebook_not_found_response(exc, target_id, "rpc_bridge", workspace_dir)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, "rpc_bridge")
 
@@ -1036,6 +1161,8 @@ async def notebook_get_source_text(
         )
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
         return res
+    except NotebookNotFoundError as exc:
+        return _notebook_not_found_response(exc, target_id, "rpc_bridge", workspace_dir)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, "rpc_bridge")
 
@@ -1074,6 +1201,7 @@ async def _execute_single_notebook_query(
     conversation_id: str | None,
     save_as_note: bool,
     note_title: str | None,
+    workspace_dir: str | None = None,
 ) -> dict[str, Any]:
     """Execute a grounded query against a single resolved notebook using `bundle`."""
     enterprise_args = (bundle, target_id, question, source_ids, conversation_id, save_as_note)
@@ -1089,6 +1217,8 @@ async def _execute_single_notebook_query(
             save_as_note=save_as_note,
             note_title=note_title,
         )
+    except NotebookNotFoundError as exc:
+        return _notebook_not_found_response(exc, target_id, selected_engine, workspace_dir)
     except NotebookAuthRequiredError as exc:
         if bundle.enterprise.project_number and bundle.enterprise.engine_id:
             return await _query_enterprise_app(*enterprise_args)
@@ -1127,7 +1257,7 @@ async def notebook_query(
     - Enterprise answers (`answer_scope: "discovery_engine_app"`) cover the whole
       `GCP_ENGINE_ID` app, not one notebook: relay their `warning` to the user.
     """
-    binding = load_workspace_binding(workspace_dir)
+    binding, _ = load_workspace_binding_safe(workspace_dir)
 
     if notebook_ids is not None:
         raw_items = [str(item).strip() for item in notebook_ids if str(item).strip()]
@@ -1161,11 +1291,15 @@ async def notebook_query(
 
         async def _run_cross_item(raw_target: str, resolved_nid: str) -> dict[str, Any]:
             async with sem:
-                nb_source_ids = (
-                    binding.active_source_ids
-                    if (binding and binding.notebook_id == resolved_nid and binding.active_source_ids)
-                    else None
-                )
+                nb_source_ids: list[str] | None = None
+                if binding and _extract_notebook_id(binding.notebook_id) == resolved_nid:
+                    if binding.no_active_sources:
+                        return {
+                            **_no_active_sources_response(resolved_nid),
+                            "target": raw_target,
+                        }
+                    if binding.active_source_ids:
+                        nb_source_ids = binding.active_source_ids
                 try:
                     item_res = await _execute_single_notebook_query(
                         bundle=bundle,
@@ -1176,6 +1310,7 @@ async def notebook_query(
                         conversation_id=None,
                         save_as_note=save_as_note,
                         note_title=note_title,
+                        workspace_dir=workspace_dir,
                     )
                     item_res["target"] = raw_target
                     item_res["notebook_id"] = resolved_nid
@@ -1200,6 +1335,8 @@ async def notebook_query(
             "rpc_unavailable",
             "official_api_error",
             "official_api_limitation",
+            "notebook_not_found",
+            "no_active_sources",
         }
         failed_count = sum(1 for item in results if item.get("status") in failure_statuses)
         succeeded_count = len(results) - failed_count
@@ -1231,8 +1368,13 @@ async def notebook_query(
         return response
 
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
-    if source_ids is None and binding and binding.notebook_id == target_id and binding.active_source_ids:
-        source_ids = binding.active_source_ids
+    if source_ids is not None and len(source_ids) == 0:
+        return _no_active_sources_response(target_id)
+    if source_ids is None and binding and _extract_notebook_id(binding.notebook_id) == target_id:
+        if binding.no_active_sources:
+            return _no_active_sources_response(target_id)
+        if binding.active_source_ids:
+            source_ids = binding.active_source_ids
 
     selected_engine, bundle = resolve_engine_for_capability(
         OperationCapability.QUERY_NOTEBOOK,
@@ -1251,6 +1393,7 @@ async def notebook_query(
         conversation_id=conversation_id,
         save_as_note=save_as_note,
         note_title=note_title,
+        workspace_dir=workspace_dir,
     )
 
 
@@ -1321,6 +1464,8 @@ async def notebook_research(
             timeout=timeout,
             allow_duplicate=allow_duplicate,
         )
+    except NotebookNotFoundError as exc:
+        return _notebook_not_found_response(exc, target_id, "rpc_bridge", workspace_dir)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, "rpc_bridge")
 
@@ -1374,6 +1519,8 @@ async def notebook_research_status(
         )
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
         return res
+    except NotebookNotFoundError as exc:
+        return _notebook_not_found_response(exc, target_id, "rpc_bridge", workspace_dir)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, "rpc_bridge")
 
@@ -1428,6 +1575,8 @@ async def notebook_create_audio(
         )
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
         return res
+    except NotebookNotFoundError as exc:
+        return _notebook_not_found_response(exc, target_id, selected_engine, workspace_dir)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, selected_engine)
 
@@ -1471,6 +1620,8 @@ async def notebook_generate_artifact(
         res = await bundle.rpc.generate_artifact(**gen_kwargs)
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
         return res
+    except NotebookNotFoundError as exc:
+        return _notebook_not_found_response(exc, target_id, "rpc_bridge", workspace_dir)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, "rpc_bridge")
 
@@ -1593,6 +1744,8 @@ async def notebook_artifacts(
         return res
     except OutputFileExistsError as exc:
         return _overwrite_confirmation(exc, selected_engine)
+    except NotebookNotFoundError as exc:
+        return _notebook_not_found_response(exc, target_id, "rpc_bridge", workspace_dir)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, "rpc_bridge")
 
@@ -1640,6 +1793,8 @@ async def notebook_notes(
         )
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
         return res
+    except NotebookNotFoundError as exc:
+        return _notebook_not_found_response(exc, target_id, "rpc_bridge", workspace_dir)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, "rpc_bridge")
 
@@ -1747,6 +1902,8 @@ async def notebook_chat(
         return res
     except OutputFileExistsError as exc:
         return _overwrite_confirmation(exc, selected_engine)
+    except NotebookNotFoundError as exc:
+        return _notebook_not_found_response(exc, target_id, "rpc_bridge", workspace_dir)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, "rpc_bridge")
 
@@ -1778,6 +1935,8 @@ async def notebook_sync_drive(
         )
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
         return res
+    except NotebookNotFoundError as exc:
+        return _notebook_not_found_response(exc, target_id, "rpc_bridge", workspace_dir)
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, "rpc_bridge")
 

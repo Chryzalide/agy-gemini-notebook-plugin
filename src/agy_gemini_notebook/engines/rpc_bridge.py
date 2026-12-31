@@ -27,18 +27,21 @@ from typing import Any
 
 from agy_gemini_notebook.auth_store import (
     KEYRING_SERVICE_NAME,
+    default_user_auth_dir,
     describe_keyring_backend,
     ephemeral_storage_file,
     has_keyring_secret,
     keyring_username,
     normalize_profile_name,
     read_keyring_secret,
+    resolve_fallback_auth_dir,
     resolve_storage_backend,
     secure_storage_permissions,
     secure_unlink_file,
     write_keyring_secret,
 )
 from agy_gemini_notebook.config import (
+    NotebookNotFoundError,
     PluginConfig,
     extract_and_validate_resource_id,
     validate_workspace_file_path,
@@ -46,7 +49,37 @@ from agy_gemini_notebook.config import (
 )
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent.parent.parent
-FALLBACK_AUTH_DIR = PLUGIN_ROOT / ".notebooklm-auth"
+_INITIAL_FALLBACK_AUTH_DIR = default_user_auth_dir()
+FALLBACK_AUTH_DIR = _INITIAL_FALLBACK_AUTH_DIR
+
+
+def _effective_auth_dir() -> Path:
+    """Return the active user auth directory, honoring explicit test patches on FALLBACK_AUTH_DIR."""
+    if FALLBACK_AUTH_DIR != _INITIAL_FALLBACK_AUTH_DIR:
+        return FALLBACK_AUTH_DIR
+    return resolve_fallback_auth_dir()
+
+
+def _translate_client_not_found(exc: Exception) -> None:
+    """Convert remote notebook-not-found RPC errors into `NotebookNotFoundError`."""
+    if isinstance(exc, (OSError, NotebookAuthRequiredError, NotebookNotFoundError, ValueError, TypeError)):
+        return
+    cls_name = type(exc).__name__
+    response = getattr(exc, "response", None)
+    status_code = getattr(response, "status_code", None) if response is not None else None
+    lower_msg = str(exc).lower()
+    if (
+        cls_name in ("NotebookNotFoundError", "NotFoundError", "ResourceNotFoundError")
+        or status_code == 404
+        or (
+            "notebook" in lower_msg
+            and any(
+                tok in lower_msg
+                for tok in ("not found", "does not exist", "deleted", "http 404", "status 404")
+            )
+        )
+    ):
+        raise NotebookNotFoundError(str(exc), engine="rpc_bridge") from exc
 NOTEBOOKLM_WEB_URL = "https://notebooklm.google.com/"
 ALLOWED_COOKIE_BROWSERS: frozenset[str] = frozenset(
     {
@@ -388,23 +421,20 @@ class NotebookRpcBridge:
                 return explicit
 
         prof = self.profile or "default"
-        candidates: list[Path] = []
+        auth_dir = _effective_auth_dir()
+        default_home = Path(os.environ.get("NOTEBOOKLM_HOME", "~/.notebooklm")).expanduser()
+        candidates: list[Path] = [
+            auth_dir / "profiles" / prof / "storage_state.json",
+            auth_dir / "storage_state.json",
+            default_home / "profiles" / prof / "storage_state.json",
+            default_home / "storage_state.json",
+        ]
         if self.is_available():
             with suppress(Exception):
                 from notebooklm.paths import get_storage_path
 
                 p = get_storage_path(profile=self.profile) if self.profile else get_storage_path()
                 candidates.append(Path(p))
-
-        default_home = Path(os.environ.get("NOTEBOOKLM_HOME", "~/.notebooklm")).expanduser()
-        candidates.extend(
-            [
-                default_home / "profiles" / prof / "storage_state.json",
-                default_home / "storage_state.json",
-                FALLBACK_AUTH_DIR / "profiles" / prof / "storage_state.json",
-                FALLBACK_AUTH_DIR / "storage_state.json",
-            ]
-        )
         for cand in candidates:
             with suppress(OSError):
                 if cand.is_file():
@@ -535,11 +565,19 @@ class NotebookRpcBridge:
             os.chmod(ephemeral_login_dir, 0o700)
             target_storage = ephemeral_login_dir / "storage_state.json"
             home_dir_for_cmd = ephemeral_login_dir
-        else:
-            target_storage = FALLBACK_AUTH_DIR / "profiles" / prof / "storage_state.json"
+            auth_base_dir = ephemeral_login_dir
+        elif self.storage_path:
+            target_storage = Path(self.storage_path).expanduser()
+            auth_base_dir = target_storage.parent
             target_storage.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            _secure_storage_permissions(target_storage, FALLBACK_AUTH_DIR)
-            home_dir_for_cmd = FALLBACK_AUTH_DIR
+            _secure_storage_permissions(target_storage, auth_base_dir)
+            home_dir_for_cmd = auth_base_dir
+        else:
+            auth_base_dir = _effective_auth_dir()
+            target_storage = auth_base_dir / "profiles" / prof / "storage_state.json"
+            target_storage.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            _secure_storage_permissions(target_storage, auth_base_dir)
+            home_dir_for_cmd = auth_base_dir
 
         # Resolve cookie source from `browser_cookies` or `browser` without launching Playwright
         cookie_source = (browser_cookies or "").strip().lower()
@@ -584,13 +622,12 @@ class NotebookRpcBridge:
 
         env = dict(os.environ)
         env["NOTEBOOKLM_HOME"] = str(home_dir_for_cmd)
-        venv_site_dirs = [
-            str(p) for p in sorted((PLUGIN_ROOT / ".venv" / "lib").glob("python*/site-packages"))
-        ]
-        if venv_site_dirs:
+        if (PLUGIN_ROOT / "plugin.json").is_file() and (
+            Path(python_exe).resolve() == Path(sys.executable).resolve()
+        ):
             existing_py_path = env.get("PYTHONPATH", "")
             env["PYTHONPATH"] = ":".join(
-                [*venv_site_dirs, str(PLUGIN_ROOT / "src"), *([existing_py_path] if existing_py_path else [])]
+                [str(PLUGIN_ROOT / "src"), *([existing_py_path] if existing_py_path else [])]
             )
         venv_bin = PLUGIN_ROOT / ".venv" / "bin"
         if venv_bin.is_dir():
@@ -626,14 +663,7 @@ class NotebookRpcBridge:
                         "compliance_notice": COMPLIANCE_NOTICE,
                     }
 
-                _secure_storage_permissions(target_storage, FALLBACK_AUTH_DIR)
-                with suppress(OSError):
-                    user_home_base = Path.home() / ".notebooklm"
-                    user_home_storage = user_home_base / "profiles" / prof / "storage_state.json"
-                    user_home_storage.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                    shutil.copy2(target_storage, user_home_storage)
-                    _secure_storage_permissions(user_home_storage, user_home_base)
-
+                _secure_storage_permissions(target_storage, auth_base_dir)
                 return {
                     "status": "authenticated",
                     "authenticated": True,
@@ -642,7 +672,7 @@ class NotebookRpcBridge:
                     "browser_cookies": cookie_source,
                     "profile": prof,
                     "storage_backend": "file",
-                    "storage_path": str(self.resolve_storage_path() or target_storage),
+                    "storage_path": str(target_storage),
                     "output": stdout_text,
                     "compliance_notice": COMPLIANCE_NOTICE,
                 }
@@ -713,6 +743,9 @@ class NotebookRpcBridge:
                     raise NotebookAuthRequiredError(
                         "Failed to open ephemeral keyring session file for NotebookLM."
                     ) from exc
+                except Exception as exc:
+                    _translate_client_not_found(exc)
+                    raise
             return
 
         kwargs: dict[str, Any] = {}
@@ -734,6 +767,9 @@ class NotebookRpcBridge:
                 "Call the `notebook_login` MCP tool, run `agy-gemini-notebook login` in your terminal, "
                 "or set `GCP_PROJECT_NUMBER` with `gcloud auth login` for Google Cloud Enterprise."
             ) from exc
+        except Exception as exc:
+            _translate_client_not_found(exc)
+            raise
 
     # -------------------------------------------------------------------------
     # Notebooks CRUD & Metadata
@@ -776,6 +812,12 @@ class NotebookRpcBridge:
         """Get notebook metadata, AI description/suggested topics, and normalized source list."""
         async with self._open_client() as client:
             nb = await client.notebooks.get(notebook_id)
+            if nb is None:
+                raise NotebookNotFoundError(
+                    f"Notebook {notebook_id!r} was not found; it may have been deleted.",
+                    notebook_id=notebook_id,
+                    engine="rpc_bridge",
+                )
             sources = await client.sources.list(notebook_id)
             normalized_sources = [_serialize_source(s) for s in sources]
 
@@ -1074,7 +1116,7 @@ class NotebookRpcBridge:
 
         async with self._open_client() as client:
             kwargs: dict[str, Any] = {}
-            if source_ids:
+            if source_ids is not None:
                 kwargs["source_ids"] = source_ids
             if conversation_id:
                 kwargs["conversation_id"] = conversation_id

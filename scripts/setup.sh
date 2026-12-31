@@ -30,31 +30,51 @@ while [[ $# -gt 0 ]]; do
 done
 
 echo "======================================================================"
-echo " 📓 Gemini Notebook by Chryzalide — Setup Workflow (v1.6.1)"
+echo " 📓 Gemini Notebook by Chryzalide — Setup Workflow (v1.7.0)"
 echo "======================================================================"
 echo ""
 
 # -----------------------------------------------------------------------------
 # Step 1/5: Python Virtual Environment & Dependencies
 # -----------------------------------------------------------------------------
+venv_is_healthy() {
+    [[ -x "${PLUGIN_DIR}/.venv/bin/python" ]] || return 1
+    [[ -x "${PLUGIN_DIR}/.venv/bin/agy-gemini-notebook" ]] || return 1
+    [[ -x "${PLUGIN_DIR}/.venv/bin/agy-gemini-notebook-mcp" ]] || return 1
+    "${PLUGIN_DIR}/.venv/bin/python" -c "import agy_gemini_notebook, mcp, httpx, pydantic; from agy_gemini_notebook.mcp_server import notebook_status; from agy_gemini_notebook.cli import main" >/dev/null 2>&1
+}
+
 echo "[Step 1/5] Checking Python environment and dependencies..."
-if [[ -x "${PLUGIN_DIR}/.venv/bin/python" ]]; then
+if venv_is_healthy; then
     echo "  ✓ Found existing virtual environment at ${PLUGIN_DIR}/.venv"
-elif command -v uv >/dev/null 2>&1; then
-    echo "  → Creating virtual environment and syncing packages with uv..."
-    (cd "${PLUGIN_DIR}" && (uv sync --locked --all-extras 2>/dev/null || uv sync --all-extras))
-elif [[ -x "${HOME}/.local/bin/uv" ]]; then
-    echo "  → Creating virtual environment and syncing packages with ~/.local/bin/uv..."
-    (cd "${PLUGIN_DIR}" && ("${HOME}/.local/bin/uv" sync --locked --all-extras 2>/dev/null || "${HOME}/.local/bin/uv" sync --all-extras))
 else
-    echo "  → Creating virtual environment with python3 -m venv..."
-    python3 -m venv "${PLUGIN_DIR}/.venv"
-    "${PLUGIN_DIR}/.venv/bin/pip" install --upgrade pip
-    "${PLUGIN_DIR}/.venv/bin/pip" install -e "${PLUGIN_DIR}[rpc,dev]"
+    if [[ -d "${PLUGIN_DIR}/.venv" ]]; then
+        echo "  ! Existing virtual environment at ${PLUGIN_DIR}/.venv is incomplete; repairing..."
+        if [[ ! -f "${PLUGIN_DIR}/.venv/pyvenv.cfg" ]]; then
+            rm -rf "${PLUGIN_DIR}/.venv"
+        fi
+    fi
+    if command -v uv >/dev/null 2>&1; then
+        echo "  → Creating/repairing virtual environment and syncing packages with uv..."
+        (cd "${PLUGIN_DIR}" && (uv sync --locked --all-extras 2>/dev/null || uv sync --all-extras))
+    elif [[ -x "${HOME}/.local/bin/uv" ]]; then
+        echo "  → Creating/repairing virtual environment and syncing packages with ~/.local/bin/uv..."
+        (cd "${PLUGIN_DIR}" && ("${HOME}/.local/bin/uv" sync --locked --all-extras 2>/dev/null || "${HOME}/.local/bin/uv" sync --all-extras))
+    else
+        echo "  → Creating/repairing virtual environment with python3 -m venv..."
+        if [[ ! -x "${PLUGIN_DIR}/.venv/bin/python" ]] || ! "${PLUGIN_DIR}/.venv/bin/python" -m pip --version >/dev/null 2>&1; then
+            rm -rf "${PLUGIN_DIR}/.venv"
+            python3 -m venv "${PLUGIN_DIR}/.venv"
+        fi
+        "${PLUGIN_DIR}/.venv/bin/python" -m pip install --upgrade pip
+        "${PLUGIN_DIR}/.venv/bin/python" -m pip install -e "${PLUGIN_DIR}[rpc,dev]"
+    fi
 fi
 
-mkdir -p "${PLUGIN_DIR}/.notebooklm-auth"
-chmod 700 "${PLUGIN_DIR}/.notebooklm-auth" 2>/dev/null || true
+if ! venv_is_healthy; then
+    echo "  ✗ Virtual environment at ${PLUGIN_DIR}/.venv is still incomplete after setup." >&2
+    exit 1
+fi
 
 VENV_PY="${PLUGIN_DIR}/.venv/bin/python"
 VENV_CLI="${PLUGIN_DIR}/.venv/bin/agy-gemini-notebook"
@@ -70,7 +90,13 @@ if "${VENV_PY}" -c "import rookie_cookies" >/dev/null 2>&1; then
 else
     if [[ "${CHECK_ONLY}" -eq 0 ]]; then
         echo "  → Installing 'notebooklm-py[cookies]' into ${PLUGIN_DIR}/.venv..."
-        "${PLUGIN_DIR}/.venv/bin/pip" install "notebooklm-py[cookies]>=0.1.0"
+        if command -v uv >/dev/null 2>&1; then
+            uv pip install --python "${VENV_PY}" "notebooklm-py[cookies]>=0.1.0"
+        elif [[ -x "${HOME}/.local/bin/uv" ]]; then
+            "${HOME}/.local/bin/uv" pip install --python "${VENV_PY}" "notebooklm-py[cookies]>=0.1.0"
+        else
+            "${VENV_PY}" -m pip install "notebooklm-py[cookies]>=0.1.0"
+        fi
         echo "  ✓ Browser session importer ready"
     else
         echo "  ! 'rookie-cookies' not found (run: .venv/bin/pip install 'notebooklm-py[cookies]')"

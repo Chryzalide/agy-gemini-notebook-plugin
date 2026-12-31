@@ -171,6 +171,115 @@ def _atomic_write_text(path: Path, content: str) -> None:
         raise
 
 
+def strip_jsonc(raw_text: str) -> str:
+    """Strip UTF-8 BOM, JSONC comments (`//`, `/* ... */`), and trailing commas outside strings."""
+    text = raw_text.lstrip("\ufeff")
+    length = len(text)
+
+    # Pass 1: remove comments while preserving string literals and line numbers.
+    no_comments: list[str] = []
+    i = 0
+    in_string = False
+    while i < length:
+        ch = text[i]
+        if in_string:
+            if ch == "\\" and i + 1 < length:
+                no_comments.append(ch)
+                no_comments.append(text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_string = False
+            no_comments.append(ch)
+            i += 1
+            continue
+
+        if ch == '"':
+            in_string = True
+            no_comments.append(ch)
+            i += 1
+            continue
+
+        if ch == "/" and i + 1 < length:
+            nxt = text[i + 1]
+            if nxt == "/":
+                i += 2
+                while i < length and text[i] != "\n":
+                    i += 1
+                continue
+            if nxt == "*":
+                comment_start = i
+                i += 2
+                closed = False
+                while i < length:
+                    if text[i] == "\n":
+                        no_comments.append("\n")
+                        i += 1
+                    elif text[i] == "*" and i + 1 < length and text[i + 1] == "/":
+                        i += 2
+                        closed = True
+                        break
+                    else:
+                        i += 1
+                if not closed:
+                    raise json.JSONDecodeError(
+                        "Unterminated JSONC block comment",
+                        text,
+                        comment_start,
+                    )
+                continue
+
+        no_comments.append(ch)
+        i += 1
+
+    # Pass 2: remove trailing commas before `}` or `]` outside strings.
+    cleaned = "".join(no_comments)
+    out: list[str] = []
+    in_string = False
+    i = 0
+    c_len = len(cleaned)
+    while i < c_len:
+        ch = cleaned[i]
+        if in_string:
+            if ch == "\\" and i + 1 < c_len:
+                out.append(ch)
+                out.append(cleaned[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_string = False
+            out.append(ch)
+            i += 1
+            continue
+
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+
+        if ch == ",":
+            j = i + 1
+            while j < c_len and cleaned[j] in " \t\r\n":
+                j += 1
+            if j < c_len and cleaned[j] in "}]":
+                i += 1
+                continue
+
+        out.append(ch)
+        i += 1
+
+    return "".join(out)
+
+
+def loads_jsonc(raw_text: str) -> Any:
+    """Parse JSON or JSONC (comments and trailing commas), returning `{}` if only comments/whitespace."""
+    sanitized = strip_jsonc(raw_text)
+    if not sanitized.strip():
+        return {}
+    return json.loads(sanitized)
+
+
 def merge_mcp_json_file(
     config_path: Path,
     container_key: str,
@@ -179,7 +288,7 @@ def merge_mcp_json_file(
     *,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Non-destructively merge ``server_entry`` into a JSON MCP configuration file."""
+    """Non-destructively merge ``server_entry`` into a JSON/JSONC MCP configuration file."""
     existed = config_path.exists()
     data: dict[str, Any] = {}
 
@@ -187,7 +296,7 @@ def merge_mcp_json_file(
         raw_text = config_path.read_text(encoding="utf-8")
         if raw_text.strip():
             try:
-                loaded = json.loads(raw_text)
+                loaded = loads_jsonc(raw_text)
             except json.JSONDecodeError as exc:
                 raise ValueError(
                     f"Existing JSON configuration at {config_path} is invalid JSON: {exc}"

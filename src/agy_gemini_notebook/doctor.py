@@ -28,9 +28,9 @@ from typing import Any
 
 from agy_gemini_notebook import __version__
 from agy_gemini_notebook.auth_store import (
-    DEFAULT_FALLBACK_AUTH_DIR,
     PLUGIN_ROOT,
     get_auth_storage_status,
+    resolve_fallback_auth_dir,
     resolve_storage_backend,
 )
 from agy_gemini_notebook.config import (
@@ -99,6 +99,7 @@ def _check_python_and_venv(
     *,
     storage_backend: str,
     strict_official_only: bool,
+    is_checkout: bool = True,
 ) -> list[dict[str, Any]]:
     checks: list[dict[str, Any]] = []
     ver_info = sys.version_info
@@ -117,6 +118,10 @@ def _check_python_and_venv(
         py_status = "fail"
         py_summary = f"Python {py_version} detected (requires Python >= 3.11)."
         py_remediation = "Install Python 3.11+ and recreate `.venv` via `./scripts/setup.sh`."
+    elif venv_python is None and not is_checkout:
+        py_status = "pass"
+        py_summary = f"Python {py_version} ready (installed package environment)."
+        py_remediation = None
     elif venv_python is None:
         py_status = "warn"
         py_summary = f"Python {py_version} active, but plugin `.venv` was not found."
@@ -623,6 +628,7 @@ def _check_antigravity_symlink(
     plugin_root: Path,
     *,
     plugins_dir: Path | None = None,
+    is_checkout: bool = True,
 ) -> dict[str, Any]:
     """Audit the Antigravity 2 plugin symlink and `plugin.json` manifest."""
     eff_plugins_dir = plugins_dir or (Path.home() / ".gemini" / "config" / "plugins")
@@ -644,6 +650,21 @@ def _check_antigravity_symlink(
         )
 
     if not exists:
+        if not is_checkout:
+            return _make_check(
+                "antigravity.plugin_symlink",
+                "antigravity",
+                "info",
+                (
+                    f"Installed from Python package/wheel (no local checkout symlink at `{link_path}`; "
+                    "run `agy-gemini-notebook setup --target ...` for MCP & SKILL.md registration)."
+                ),
+                details={
+                    "link_path": str(link_path),
+                    "exists": False,
+                    "install_mode": "wheel",
+                },
+            )
         return _make_check(
             "antigravity.plugin_symlink",
             "antigravity",
@@ -752,20 +773,18 @@ def _check_sidecar_status(
     plugin_root: Path,
     *,
     sidecar_data_dirs: list[Path] | None = None,
+    plugins_dir: Path | None = None,
+    is_checkout: bool = True,
 ) -> dict[str, Any]:
     """Audit Sidecar UI assets, `server_info.json` permissions, and loopback liveness."""
     sidecar_dir = plugin_root / "sidecars" / "notebook_context_panel"
-    required_files = ["sidecar.json", "server.py", "ui.html"]
-    missing = [name for name in required_files if not (sidecar_dir / name).is_file()]
-    if missing:
-        return _make_check(
-            "sidecar.status",
-            "sidecar",
-            "fail",
-            f"Missing Sidecar UI file(s) in `{sidecar_dir}`: {', '.join(missing)}.",
-            details={"sidecar_dir": str(sidecar_dir), "missing_files": missing},
-            remediation="Restore the `sidecars/notebook_context_panel/` directory from the repository.",
+    if not is_checkout and not (sidecar_dir / "sidecar.json").is_file():
+        eff_plugins_dir = plugins_dir or (Path.home() / ".gemini" / "config" / "plugins")
+        linked_sidecar = (
+            eff_plugins_dir / "gemini-notebook" / "sidecars" / "notebook_context_panel"
         )
+        if (linked_sidecar / "sidecar.json").is_file():
+            sidecar_dir = linked_sidecar
 
     dirs = sidecar_data_dirs if sidecar_data_dirs is not None else _default_sidecar_data_dirs()
     info_path: Path | None = None
@@ -774,6 +793,31 @@ def _check_sidecar_status(
         if candidate.is_file():
             info_path = candidate
             break
+
+    required_files = ["sidecar.json", "server.py", "ui.html"]
+    missing = [name for name in required_files if not (sidecar_dir / name).is_file()]
+    if missing:
+        if not is_checkout and info_path is None:
+            return _make_check(
+                "sidecar.status",
+                "sidecar",
+                "info",
+                "Installed from PyPI wheel (Sidecar UI is only bundled in a git source checkout; MCP, CLI & SKILL.md are active).",
+                details={
+                    "install_mode": "wheel",
+                    "running": False,
+                    "server_info_path": None,
+                },
+            )
+        if is_checkout:
+            return _make_check(
+                "sidecar.status",
+                "sidecar",
+                "fail",
+                f"Missing Sidecar UI file(s) in `{sidecar_dir}`: {', '.join(missing)}.",
+                details={"sidecar_dir": str(sidecar_dir), "missing_files": missing},
+                remediation="Restore the `sidecars/notebook_context_panel/` directory from the repository.",
+            )
 
     if info_path is None:
         return _make_check(
@@ -864,8 +908,9 @@ def run_doctor(
 ) -> dict[str, Any]:
     """Run all plugin, engine, security, workspace, and Sidecar diagnostics."""
     eff_root = (plugin_root or PLUGIN_ROOT).resolve()
+    is_checkout = (eff_root / "plugin.json").is_file()
     eff_ws = str(resolve_workspace_dir(workspace_dir))
-    eff_fallback = fallback_dir if fallback_dir is not None else DEFAULT_FALLBACK_AUTH_DIR
+    eff_fallback = resolve_fallback_auth_dir(fallback_dir)
 
     cfg = PluginConfig(notebooklm_profile=profile) if profile else PluginConfig()
     binding_check, binding = _check_workspace_binding(workspace_dir)
@@ -886,6 +931,7 @@ def run_doctor(
             eff_root,
             storage_backend=storage_backend,
             strict_official_only=strict_official_only,
+            is_checkout=is_checkout,
         )
     )
 
@@ -960,8 +1006,17 @@ def run_doctor(
     )
 
     checks.append(binding_check)
-    checks.append(_check_antigravity_symlink(eff_root, plugins_dir=plugins_dir))
-    checks.append(_check_sidecar_status(eff_root, sidecar_data_dirs=sidecar_data_dirs))
+    checks.append(
+        _check_antigravity_symlink(eff_root, plugins_dir=plugins_dir, is_checkout=is_checkout)
+    )
+    checks.append(
+        _check_sidecar_status(
+            eff_root,
+            sidecar_data_dirs=sidecar_data_dirs,
+            plugins_dir=plugins_dir,
+            is_checkout=is_checkout,
+        )
+    )
 
     counts = {"pass": 0, "warn": 0, "fail": 0, "info": 0}
     for chk in checks:

@@ -6,15 +6,32 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 
 const [uiPath, rawScenario] = process.argv.slice(2);
-const { handler, answers, ticked = ["README.md"] } = JSON.parse(rawScenario);
-const attached = { notebook_id: "nb-1", title: "Specs" };
+const {
+  handler,
+  answers = {},
+  ticked = ["README.md"],
+  workspaceUris,
+  nextWorkspaceUris,
+  selectAllChecked,
+  attached: attachedOverride,
+} = JSON.parse(rawScenario);
+const attached = attachedOverride === undefined ? { notebook_id: "nb-1", title: "Specs" } : attachedOverride;
 const defaults = {
   "/api/status": { status: "ok", attached_notebook: attached, workspace_docs: ["README.md"] },
 };
 
 class FakeElement {
   constructor() {
-    Object.assign(this, { value: "", textContent: "", className: "", children: [] });
+    Object.assign(this, {
+      value: "",
+      textContent: "",
+      className: "",
+      children: [],
+      checked: false,
+      indeterminate: false,
+      disabled: false,
+      title: "",
+    });
     Object.assign(this, { style: {}, dataset: {} });
   }
   set innerHTML(_html) {
@@ -36,10 +53,26 @@ class FakeElement {
 const elements = {};
 const byId = (id) => (elements[id] ??= new FakeElement());
 const requests = [];
+const requestsWithQuery = [];
+const bodies = [];
+const workspaceListeners = [];
+
+const sidecarBridge =
+  workspaceUris !== undefined || nextWorkspaceUris !== undefined
+    ? {
+        getWorkspaceUris: async () => (Array.isArray(workspaceUris) ? workspaceUris : []),
+        onWorkspaceChange: (listener) => {
+          workspaceListeners.push(listener);
+          return () => {};
+        },
+      }
+    : undefined;
 
 const page = vm.createContext({
   URL,
   URLSearchParams,
+  setTimeout,
+  clearTimeout,
   getComputedStyle: () => ({ getPropertyValue: () => "" }),
   document: {
     documentElement: new FakeElement(),
@@ -49,9 +82,12 @@ const page = vm.createContext({
   },
   window: {
     location: { href: "http://127.0.0.1/ui.html", search: "" },
-    fetch: async (url) => {
+    ...(sidecarBridge ? { sidecar: sidecarBridge } : {}),
+    fetch: async (url, options = {}) => {
       const route = url.split("?")[0];
       requests.push(route);
+      requestsWithQuery.push(url);
+      bodies.push(options.body ? JSON.parse(options.body) : null);
       const data = answers[route] ?? defaults[route] ?? { status: "ok" };
       return { ok: true, status: 200, json: async () => data };
     },
@@ -65,7 +101,28 @@ const start = vm.runInContext(
 );
 
 byId("create-notebook-input").value = "New notebook";
-start(attached).then(() => {
+if (typeof selectAllChecked === "boolean") {
+  byId("select-all-sources").checked = selectAllChecked;
+}
+
+function collectCheckedSources(node, out = []) {
+  if (!node || !Array.isArray(node.children)) return out;
+  for (const child of node.children) {
+    if (child.className === "checkbox-custom" && child.checked) {
+      out.push(child.value);
+    }
+    collectCheckedSources(child, out);
+  }
+  return out;
+}
+
+start(attached).then(async () => {
+  if (Array.isArray(nextWorkspaceUris) && workspaceListeners.length > 0) {
+    for (const listener of workspaceListeners) {
+      listener(nextWorkspaceUris);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
   const toast = byId("status-toast");
   const text = (id) => byId(id).children.map((child) => child.textContent).join(" ");
   console.log(
@@ -76,6 +133,15 @@ start(attached).then(() => {
       sources: text("sources-list"),
       artifacts: text("artifacts-list"),
       requests,
+      requestsWithQuery,
+      bodies,
+      workspaceName: byId("active-workspace-name").textContent,
+      bindingBadge: byId("binding-status-badge").textContent,
+      activeIdText: byId("active-notebook-id").textContent,
+      activeFilterHint: byId("active-filter-hint").textContent,
+      selectAllChecked: byId("select-all-sources").checked,
+      selectAllIndeterminate: byId("select-all-sources").indeterminate,
+      checkedSources: collectCheckedSources(byId("sources-list")),
     })
   );
 });

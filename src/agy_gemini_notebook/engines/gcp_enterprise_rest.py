@@ -16,6 +16,7 @@ from urllib.parse import quote
 import httpx
 
 from agy_gemini_notebook.config import (
+    NotebookNotFoundError,
     PluginConfig,
     extract_and_validate_resource_id,
     validate_gcp_endpoint_location,
@@ -31,6 +32,18 @@ def _safe_segment(raw_value: str, field_name: str = "resource_id") -> str:
     """Validate a REST URL path segment and return its URL-encoded form."""
     cleaned = extract_and_validate_resource_id(raw_value, field_name)
     return quote(cleaned, safe="")
+
+
+def _raise_for_notebook_response(resp: httpx.Response, notebook_id: str | None = None) -> None:
+    """Translate HTTP 404 responses on notebook endpoints into `NotebookNotFoundError`."""
+    if resp.status_code == 404 and notebook_id:
+        raise NotebookNotFoundError(
+            f"Notebook {notebook_id!r} was not found in Google Cloud Discovery Engine "
+            "(HTTP 404); it may have been deleted.",
+            notebook_id=notebook_id,
+            engine="gcp_enterprise_rest",
+        )
+    resp.raise_for_status()
 
 # Supported MIME types for official `sources:uploadFile` endpoint
 EXT_MIME_OVERRIDES: dict[str, str] = {
@@ -136,7 +149,7 @@ class GcpNotebookEnterpriseClient:
         url = f"{self.base_url}/notebooks/{safe_nb}"
         async with self._client(timeout=30.0) as client:
             resp = await client.get(url, headers=self._headers())
-            resp.raise_for_status()
+            _raise_for_notebook_response(resp, notebook_id)
             return resp.json()
 
     async def list_recently_viewed(self, page_size: int = 50) -> list[dict[str, Any]]:
@@ -189,7 +202,7 @@ class GcpNotebookEnterpriseClient:
         }
         async with self._client(timeout=30.0) as client:
             resp = await client.post(url, headers=self._headers(), json=payload)
-            resp.raise_for_status()
+            _raise_for_notebook_response(resp, notebook_id)
             return resp.json()
 
     # -------------------------------------------------------------------------
@@ -217,7 +230,7 @@ class GcpNotebookEnterpriseClient:
                 headers=self._headers(),
                 json={"userContents": user_contents},
             )
-            resp.raise_for_status()
+            _raise_for_notebook_response(resp, notebook_id)
             return resp.json()
 
     async def upload_file_source(
@@ -255,7 +268,7 @@ class GcpNotebookEnterpriseClient:
         )
         async with self._client(timeout=120.0) as client:
             resp = await client.post(url, headers=headers, content=raw_bytes)
-            resp.raise_for_status()
+            _raise_for_notebook_response(resp, notebook_id)
             return resp.json()
 
     async def get_source(self, notebook_id: str, source_id: str) -> dict[str, Any]:
@@ -265,7 +278,7 @@ class GcpNotebookEnterpriseClient:
         url = f"{self.base_url}/notebooks/{safe_nb}/sources/{safe_src}"
         async with self._client(timeout=30.0) as client:
             resp = await client.get(url, headers=self._headers())
-            resp.raise_for_status()
+            _raise_for_notebook_response(resp, notebook_id)
             return resp.json()
 
     async def batch_delete_sources(
@@ -284,7 +297,7 @@ class GcpNotebookEnterpriseClient:
         url = f"{self.base_url}/notebooks/{safe_nb}/sources:batchDelete"
         async with self._client(timeout=30.0) as client:
             resp = await client.post(url, headers=self._headers(), json={"names": names})
-            resp.raise_for_status()
+            _raise_for_notebook_response(resp, notebook_id)
             return resp.json()
 
     # -------------------------------------------------------------------------
@@ -317,7 +330,7 @@ class GcpNotebookEnterpriseClient:
                 headers=self._headers(),
                 json={"generationOptions": generation_options},
             )
-            resp.raise_for_status()
+            _raise_for_notebook_response(resp, notebook_id)
             return resp.json()
 
     async def delete_audio_overview(
@@ -331,7 +344,7 @@ class GcpNotebookEnterpriseClient:
         url = f"{self.base_url}/notebooks/{safe_nb}/audioOverviews/{safe_audio}"
         async with self._client(timeout=30.0) as client:
             resp = await client.delete(url, headers=self._headers())
-            resp.raise_for_status()
+            _raise_for_notebook_response(resp, notebook_id)
             return resp.json()
 
     # -------------------------------------------------------------------------

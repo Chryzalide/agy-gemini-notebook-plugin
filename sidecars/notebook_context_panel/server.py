@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import subprocess
 import sys
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -19,14 +20,101 @@ from urllib.parse import parse_qs, quote, urlparse
 SIDECAR_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SIDECAR_DIR.parent.parent
 
-# Ensure `agy_gemini_notebook` and local `.venv` packages are importable even when
-# launched directly via system `python3 sidecars/notebook_context_panel/server.py`.
-_VENV_PY = REPO_ROOT / ".venv" / "bin" / "python"
-if _VENV_PY.is_file():
-    sys.executable = str(_VENV_PY)
+
+def _strip_sidecar_dir_from_sys_path(sidecar_dir: Path) -> None:
+    """Remove `sidecar_dir` from `sys.path` so local CLI shims never shadow packages."""
+    resolved_sidecar = sidecar_dir.resolve()
+    cleaned: list[str] = []
+    for entry in sys.path:
+        try:
+            cand = (Path.cwd() if entry == "" else Path(entry)).resolve()
+        except OSError:
+            cleaned.append(entry)
+            continue
+        if cand != resolved_sidecar:
+            cleaned.append(entry)
+    sys.path[:] = cleaned
+
+
+def _find_venv_python(repo_root: Path) -> Path | None:
+    """Return the unresolved `.venv` Python launcher path (preserving `pyvenv.cfg` lookup)."""
+    for rel in (
+        Path(".venv") / "bin" / "python",
+        Path(".venv") / "bin" / "python3",
+        Path(".venv") / "Scripts" / "python.exe",
+    ):
+        cand = repo_root / rel
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def _is_running_in_repo_venv(repo_root: Path) -> bool:
+    """Return True when the current interpreter is already running inside `repo_root/.venv`."""
+    venv_dir = repo_root / ".venv"
+    if not venv_dir.is_dir():
+        return False
+    return Path(sys.prefix).resolve() == venv_dir.resolve()
+
+
+def _maybe_reexec_in_venv(repo_root: Path, *, argv: list[str] | None = None) -> bool:
+    """Re-exec the sidecar server under `.venv`'s Python to avoid ABI mismatches."""
+    if os.environ.get("_AGY_SIDECAR_VENV_REEXEC") == "1" or _is_running_in_repo_venv(repo_root):
+        return False
+    venv_py = _find_venv_python(repo_root)
+    if venv_py is None:
+        return False
+    os.environ["_AGY_SIDECAR_VENV_REEXEC"] = "1"
+    target_args = [
+        str(venv_py),
+        str(Path(__file__).resolve()),
+        *(argv if argv is not None else sys.argv[1:]),
+    ]
+    if os.name != "nt":
+        os.execv(str(venv_py), target_args)
+        return True
+    raise SystemExit(subprocess.call(target_args))
+
+
+def _matching_venv_site_packages(
+    repo_root: Path,
+    version_info: tuple[int, int] | None = None,
+) -> list[Path]:
+    """Return only `.venv` `site-packages` matching the running Python major.minor version."""
+    major, minor = (
+        version_info
+        if version_info is not None
+        else (sys.version_info.major, sys.version_info.minor)
+    )
+    matches: list[Path] = []
+    for lib_name in ("lib", "lib64"):
+        cand = repo_root / ".venv" / lib_name / f"python{major}.{minor}" / "site-packages"
+        if cand.is_dir() and cand not in matches:
+            matches.append(cand)
+    win_cand = repo_root / ".venv" / "Lib" / "site-packages"
+    cfg_path = repo_root / ".venv" / "pyvenv.cfg"
+    if win_cand.is_dir() and cfg_path.is_file():
+        try:
+            cfg_text = cfg_path.read_text(encoding="utf-8")
+        except OSError:
+            cfg_text = ""
+        for line in cfg_text.splitlines():
+            key, _, val = line.partition("=")
+            if key.strip().lower() in ("version", "version_info"):
+                if val.strip().startswith(f"{major}.{minor}."):
+                    matches.append(win_cand)
+                break
+    return matches
+
+
+# Prevent `sidecars/notebook_context_panel/notebooklm.py` from shadowing `notebooklm`.
+_strip_sidecar_dir_from_sys_path(SIDECAR_DIR)
+if __name__ == "__main__":
+    _maybe_reexec_in_venv(REPO_ROOT)
+
 if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
-for _venv_site in sorted((REPO_ROOT / ".venv" / "lib").glob("python*/site-packages")):
+for _venv_site in _matching_venv_site_packages(REPO_ROOT):
     if str(_venv_site) not in sys.path:
         sys.path.insert(0, str(_venv_site))
 
@@ -38,9 +126,14 @@ from agy_gemini_notebook.auth_store import (
 )
 from agy_gemini_notebook.config import (
     OutputFileExistsError,
+    PluginConfig,
+    _require_project_root,
+    clear_workspace_binding,
     describe_environment,
     extract_and_validate_resource_id,
+    get_binding_path,
     load_workspace_binding,
+    load_workspace_binding_safe,
     resolve_workspace_dir,
     save_workspace_binding,
     updated_binding,
@@ -48,14 +141,20 @@ from agy_gemini_notebook.config import (
     validate_workspace_file_path,
     validate_workspace_output_path,
 )
-from agy_gemini_notebook.engines.google_notebook_v1 import _derive_kind_from_mime
+from agy_gemini_notebook.engines.gcp_enterprise_rest import GcpNotebookEnterpriseClient
+from agy_gemini_notebook.engines.google_notebook_v1 import (
+    GoogleNotebookV1Client,
+    _derive_kind_from_mime,
+)
 from agy_gemini_notebook.engines.router import (
+    EngineBundle,
     OperationCapability,
     describe_routing_mode,
     resolve_engine_for_capability,
 )
 from agy_gemini_notebook.engines.rpc_bridge import (
     COMPLIANCE_NOTICE,
+    NotebookRpcBridge,
     _normalize_artifact_kind,
 )
 from agy_gemini_notebook.mcp_server import (
@@ -276,17 +375,88 @@ def _free_output_path(requested: str, root: Path) -> Path:
     return next(path for path in numbered if not path.exists())
 
 
+def _is_unscoped_sidecar_cwd(bound_ws: str | None = None) -> bool:
+    """Return True when launched inside `SIDECAR_DIR` with no workspace configured."""
+    return (
+        bound_ws is None
+        and not os.environ.get("AGY_WORKSPACE_DIR", "").strip()
+        and not os.environ.get("VSCODE_WORKSPACE_FOLDER", "").strip()
+        and Path.cwd().resolve() == SIDECAR_DIR
+    )
+
+
 async def api_get_status(
     workspace_dir: str | None = None,
     engine: str = "auto",
 ) -> dict[str, Any]:
     """Handle `GET /api/status`."""
-    info = describe_environment(workspace_dir)
-    selected_engine, bundle = resolve_engine_for_capability(
-        OperationCapability.LIST_NOTEBOOKS,
-        engine=engine,
-        workspace_dir=workspace_dir,
-    )
+    if workspace_dir is None and _is_unscoped_sidecar_cwd(None):
+        cfg = PluginConfig()
+        project_id = validate_gcp_project_id(cfg.gcp_project_id)
+        has_adc_token = (
+            cfg.has_notebook_v1_token()
+            if (project_id or cfg.notebook_api_access_token)
+            else False
+        )
+        has_gcloud_token = False
+        try:
+            has_gcloud_token = bool(cfg.get_gcloud_token())
+        except RuntimeError:
+            has_gcloud_token = False
+
+        consumer_v1 = GoogleNotebookV1Client(config=cfg)
+        enterprise = GcpNotebookEnterpriseClient(config=cfg)
+        rpc = NotebookRpcBridge(config=cfg)
+        bundle = EngineBundle(
+            consumer_v1=consumer_v1,
+            enterprise=enterprise,
+            rpc=rpc,
+            binding=None,
+            config=cfg,
+            strict_official_only=bool(cfg.strict_official_only),
+            binding_error=None,
+        )
+        selected_engine = (
+            "gcp_enterprise_rest"
+            if enterprise.project_number
+            else ("google_notebook_v1" if consumer_v1.is_ready() else "rpc_bridge")
+        )
+        if bundle.strict_official_only and selected_engine == "rpc_bridge":
+            selected_engine = "strict_official_blocked"
+        info: dict[str, Any] = {
+            "workspace_dir": None,
+            "workspace_name": None,
+            "binding_file": None,
+            "attached_notebook": None,
+            "binding_error": None,
+            "google_notebook_v1": {
+                "configured": bool(project_id),
+                "project_id": project_id,
+                "adc_authenticated": has_adc_token,
+                "strict_official_only": bool(cfg.strict_official_only),
+                "api_endpoint": "https://notebook.googleapis.com/v1",
+                "compliance_status": "official_google_api_preview",
+            },
+            "gcp_enterprise_rest": {
+                "configured": bool(cfg.gcp_project_number),
+                "project_number": cfg.gcp_project_number,
+                "location": cfg.gcp_location,
+                "endpoint_location": cfg.gcp_endpoint_location,
+                "engine_id": cfg.gcp_engine_id,
+                "gcloud_authenticated": has_gcloud_token,
+                "compliance_status": "official_google_cloud_api",
+            },
+        }
+        workspace_docs: list[str] = []
+    else:
+        info = describe_environment(workspace_dir)
+        selected_engine, bundle = resolve_engine_for_capability(
+            OperationCapability.LIST_NOTEBOOKS,
+            engine=engine,
+            workspace_dir=workspace_dir,
+        )
+        workspace_docs = discover_workspace_docs(workspace_dir)
+
     info["selected_engine"] = selected_engine
     info["routing_mode"] = describe_routing_mode(bundle)
     info["strict_official_only"] = bundle.strict_official_only
@@ -312,7 +482,7 @@ async def api_get_status(
         "compliance_status": "unofficial_rpc_grey_area",
     }
     info["compliance_notice"] = COMPLIANCE_NOTICE
-    info["workspace_docs"] = discover_workspace_docs(workspace_dir)
+    info["workspace_docs"] = workspace_docs
     return {"status": "ok", **info}
 
 
@@ -360,7 +530,22 @@ async def api_get_notebook(
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
     """Handle `GET /api/notebook?id=<notebook_id>`."""
-    binding = load_workspace_binding(workspace_dir)
+    if workspace_dir is None and _is_unscoped_sidecar_cwd(None):
+        binding = None
+        binding_error = None
+    else:
+        binding, binding_error = load_workspace_binding_safe(workspace_dir)
+
+    if not notebook_id and binding_error:
+        return {
+            "status": "corrupt_binding",
+            "error": binding_error,
+            "notebook": None,
+            "sources": [],
+            "active_source_ids": [],
+            "no_active_sources": False,
+        }
+
     target_id = _extract_notebook_id(notebook_id) if notebook_id else (
         binding.notebook_id if binding else None
     )
@@ -370,8 +555,10 @@ async def api_get_notebook(
             "notebook": None,
             "sources": [],
             "active_source_ids": [],
+            "no_active_sources": False,
         }
 
+    matches_binding = bool(binding and _extract_notebook_id(binding.notebook_id) == target_id)
     try:
         raw_nb = await notebook_get(
             notebook_id=target_id,
@@ -386,14 +573,14 @@ async def api_get_notebook(
                 notebook=None,
                 sources=[],
                 active_source_ids=[],
+                no_active_sources=False,
             )
         raw_sources = raw_nb.get("sources") or []
         sources = [normalize_source_item(s) for s in raw_sources if isinstance(s, dict)]
         normalized_nb["sources"] = sources
 
-        active_ids: list[str] = []
-        if binding and _extract_notebook_id(binding.notebook_id) == target_id:
-            active_ids = list(binding.active_source_ids)
+        active_ids: list[str] = list(binding.active_source_ids) if matches_binding and binding else []
+        no_active = bool(binding.no_active_sources) if matches_binding and binding else False
 
         return {
             "status": "ok",
@@ -401,6 +588,7 @@ async def api_get_notebook(
             "notebook": normalized_nb,
             "sources": sources,
             "active_source_ids": active_ids,
+            "no_active_sources": no_active,
         }
     except Exception as exc:  # noqa: BLE001
         return {
@@ -408,11 +596,8 @@ async def api_get_notebook(
             "notebook_id": target_id,
             "notebook": None,
             "sources": [],
-            "active_source_ids": (
-                list(binding.active_source_ids)
-                if binding and _extract_notebook_id(binding.notebook_id) == target_id
-                else []
-            ),
+            "active_source_ids": list(binding.active_source_ids) if matches_binding and binding else [],
+            "no_active_sources": bool(binding.no_active_sources) if matches_binding and binding else False,
             "error": str(exc),
         }
 
@@ -433,18 +618,29 @@ def _resolve_sidecar_token() -> str | None:
 def _resolve_allowed_workspace(
     requested_ws: str | None,
     bound_ws: str | None,
+    *,
+    require_workspace: bool = False,
 ) -> str | None:
-    """Ensure requested `workspace_dir` cannot escape a bound server workspace directory."""
-    if not requested_ws:
-        return bound_ws
-    resolved_req = resolve_workspace_dir(requested_ws)
+    """Ensure requested `workspace_dir` is a valid project root and cannot escape a bound workspace."""
+    if requested_ws and str(requested_ws).strip():
+        resolved_req = resolve_workspace_dir(requested_ws)
+        _require_project_root(resolved_req)
+        if bound_ws:
+            resolved_bound = resolve_workspace_dir(bound_ws)
+            if not resolved_req.is_relative_to(resolved_bound):
+                raise ValueError(
+                    "Requested workspace_dir is outside the configured server workspace directory."
+                )
+        return str(resolved_req)
     if bound_ws:
-        resolved_bound = resolve_workspace_dir(bound_ws)
-        if not resolved_req.is_relative_to(resolved_bound):
+        return str(resolve_workspace_dir(bound_ws))
+    if _is_unscoped_sidecar_cwd(bound_ws):
+        if require_workspace:
             raise ValueError(
-                "Requested workspace_dir is outside the configured server workspace directory."
+                "No active workspace folder is open in Antigravity. Open a project folder first."
             )
-    return str(resolved_req)
+        return None
+    return None
 
 
 async def api_attach_notebook(
@@ -452,7 +648,11 @@ async def api_attach_notebook(
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
     """Handle `POST /api/attach`."""
-    ws = _resolve_allowed_workspace(payload.get("workspace_dir"), workspace_dir)
+    ws = _resolve_allowed_workspace(
+        payload.get("workspace_dir"),
+        workspace_dir,
+        require_workspace=True,
+    )
     notebook_id = str(payload.get("notebook_id") or "").strip()
     if not notebook_id:
         raise ValueError("`notebook_id` is required to attach a notebook.")
@@ -483,6 +683,24 @@ async def api_attach_notebook(
     )
 
 
+async def api_detach_notebook(
+    payload: dict[str, Any],
+    workspace_dir: str | None = None,
+) -> dict[str, Any]:
+    """Handle `POST /api/detach` to remove `.agents/notebook.json` from the active workspace."""
+    ws = _resolve_allowed_workspace(
+        payload.get("workspace_dir"),
+        workspace_dir,
+        require_workspace=True,
+    )
+    removed = clear_workspace_binding(ws)
+    return {
+        "status": "detached",
+        "removed": removed,
+        "binding_file": str(get_binding_path(ws)),
+    }
+
+
 async def api_toggle_sources(
     payload: dict[str, Any],
     workspace_dir: str | None = None,
@@ -490,11 +708,18 @@ async def api_toggle_sources(
     """Handle `POST /api/sources/toggle`.
 
     Supports either:
-    - Explicit list replacement: `{"active_source_ids": ["s1", "s2"]}`
+    - Explicit list replacement: `{"active_source_ids": ["s1", "s2"], "no_active_sources": false}`
     - Single source check/uncheck: `{"source_id": "s1", "enabled": false, "all_source_ids": ["s1", "s2"]}`
     """
-    ws = _resolve_allowed_workspace(payload.get("workspace_dir"), workspace_dir)
-    binding = load_workspace_binding(ws)
+    ws = _resolve_allowed_workspace(
+        payload.get("workspace_dir"),
+        workspace_dir,
+        require_workspace=True,
+    )
+    if payload.get("notebook_id"):
+        binding, _ = load_workspace_binding_safe(ws)
+    else:
+        binding = load_workspace_binding(ws)
     notebook_id = str(payload.get("notebook_id") or (binding.notebook_id if binding else "")).strip()
     if not notebook_id:
         raise ValueError("No active notebook is attached to `.agents/notebook.json`.")
@@ -506,12 +731,16 @@ async def api_toggle_sources(
             notebook_id=clean_nb_id,
             title=payload.get("title") or (binding.title if binding else None),
             active_source_ids=[],
+            no_active_sources=None,
         )
 
+    no_active_sources: bool | None = None
     if "active_source_ids" in payload and isinstance(payload["active_source_ids"], list):
         updated_ids = [
             str(sid).strip() for sid in payload["active_source_ids"] if str(sid).strip()
         ]
+        if not updated_ids and bool(payload.get("no_active_sources", False)):
+            no_active_sources = True
     elif "source_id" in payload:
         target_sid = str(payload["source_id"]).strip()
         enabled = payload.get("enabled")
@@ -520,12 +749,14 @@ async def api_toggle_sources(
             for sid in (payload.get("all_source_ids") or [])
             if str(sid).strip()
         ]
-        current = list(binding.active_source_ids)
-
-        # In `.agents/notebook.json`, an empty `active_source_ids` list means "all sources active".
-        # When unchecking a single source from the "all active" state, expand against `all_source_ids`.
-        if not current and all_ids and enabled is False:
-            current = list(all_ids)
+        if binding.no_active_sources:
+            current: list[str] = []
+        else:
+            current = list(binding.active_source_ids)
+            # In `.agents/notebook.json`, `active_source_ids=[]` with `no_active_sources` unset
+            # means "all sources active". Expand against `all_source_ids` when unchecking one.
+            if not current and all_ids and enabled is False:
+                current = list(all_ids)
 
         if enabled is True:
             if target_sid and target_sid not in current:
@@ -538,20 +769,26 @@ async def api_toggle_sources(
             elif target_sid:
                 current.append(target_sid)
 
-        # Collapse back to `[]` ("all sources active") when every source in `all_source_ids` is selected
-        if all_ids and set(current) >= set(all_ids):
+        if all_ids and not current:
             updated_ids = []
+            no_active_sources = True
+        elif all_ids and set(current) >= set(all_ids):
+            updated_ids = []
+            no_active_sources = None
         else:
             updated_ids = current
+            no_active_sources = True if not current else None
     else:
         raise ValueError("Provide either `active_source_ids` or `source_id` in request body.")
 
     binding.active_source_ids = updated_ids
+    binding.no_active_sources = no_active_sources
     saved_path = save_workspace_binding(binding, ws)
     return {
         "status": "updated",
         "binding_file": str(saved_path),
         "active_source_ids": binding.active_source_ids,
+        "no_active_sources": bool(binding.no_active_sources),
         "binding": binding.model_dump(exclude_none=True),
     }
 
@@ -561,7 +798,11 @@ async def api_sync_workspace_docs(
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
     """Handle `POST /api/sync` to upload workspace documentation files to the active notebook."""
-    ws = _resolve_allowed_workspace(payload.get("workspace_dir"), workspace_dir)
+    ws = _resolve_allowed_workspace(
+        payload.get("workspace_dir"),
+        workspace_dir,
+        require_workspace=True,
+    )
     root = resolve_workspace_dir(ws)
     raw_files = payload.get("file_paths")
     if raw_files is None:
@@ -598,14 +839,19 @@ async def api_create_notebook(
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
     """Handle `POST /api/create` to create and attach a new notebook from the Sidecar UI."""
-    ws = _resolve_allowed_workspace(payload.get("workspace_dir"), workspace_dir)
+    attach_to_ws = bool(payload.get("attach_to_workspace", True))
+    ws = _resolve_allowed_workspace(
+        payload.get("workspace_dir"),
+        workspace_dir,
+        require_workspace=attach_to_ws,
+    )
     title = str(payload.get("title") or "").strip()
     if not title:
         raise ValueError("`title` is required to create a notebook.")
 
     created = await notebook_create(
         title=title,
-        attach_to_workspace=bool(payload.get("attach_to_workspace", True)),
+        attach_to_workspace=attach_to_ws,
         alias=payload.get("alias"),
         emoji=payload.get("emoji"),
         engine=str(payload.get("engine") or "auto"),
@@ -646,7 +892,21 @@ async def api_list_artifacts(
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
     """Handle `GET /api/artifacts`."""
-    binding = load_workspace_binding(workspace_dir)
+    if workspace_dir is None and _is_unscoped_sidecar_cwd(None):
+        binding = None
+        binding_error = None
+    else:
+        binding, binding_error = load_workspace_binding_safe(workspace_dir)
+
+    if not notebook_id and binding_error:
+        return {
+            "status": "corrupt_binding",
+            "error": binding_error,
+            "notebook_id": None,
+            "count": 0,
+            "artifacts": [],
+        }
+
     target_id = (
         _extract_notebook_id(notebook_id)
         if notebook_id and str(notebook_id).strip()
@@ -705,7 +965,11 @@ async def api_download_artifact(
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
     """Handle `POST /api/artifacts/download` inside the workspace, without replacing any file."""
-    ws = _resolve_allowed_workspace(payload.get("workspace_dir"), workspace_dir)
+    ws = _resolve_allowed_workspace(
+        payload.get("workspace_dir"),
+        workspace_dir,
+        require_workspace=True,
+    )
     root = resolve_workspace_dir(ws)
 
     raw_type = payload.get("artifact_type")
@@ -797,9 +1061,14 @@ def _inject_sidecar_query_params(html: str, token: str | None, conversation_id: 
 def _load_preload_js() -> str:
     """Return the Antigravity sidecar `preload.js` bridge script or a compatible stub."""
     app_data = os.environ.get("ANTIGRAVITY_APP_DATA_DIR", "").strip()
-    candidates = []
+    candidates: list[Path] = []
     if app_data:
         candidates.append(Path(app_data) / "lib" / "node_modules" / "sidecar_sdk" / "preload.js")
+    node_path = os.environ.get("NODE_PATH", "").strip()
+    if node_path:
+        for entry in node_path.split(os.pathsep):
+            if entry.strip():
+                candidates.append(Path(entry.strip()) / "sidecar_sdk" / "preload.js")
     candidates.append(
         Path.home() / ".gemini" / "antigravity" / "lib" / "node_modules" / "sidecar_sdk" / "preload.js"
     )
@@ -1086,6 +1355,11 @@ class SidecarRequestHandler(SimpleHTTPRequestHandler):
         try:
             if route == "/api/attach":
                 data = asyncio.run(api_attach_notebook(payload, workspace_dir=ws))
+                self._send_json(data)
+                return
+
+            if route == "/api/detach":
+                data = asyncio.run(api_detach_notebook(payload, workspace_dir=ws))
                 self._send_json(data)
                 return
 
