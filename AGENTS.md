@@ -110,10 +110,9 @@ agy-gemini-notebook-plugin/
 
 ## 4. Next Development Steps (Roadmap)
 
-`Lots 1–8` (`v1.2.0` – `v1.8.0`, 24 consolidated MCP tools, `234` regression tests) are completed and deployed on `main` and PyPI. See **`next-steps.md`** at the repository root for the detailed task-by-task implementation and testing checklists:
-1. **`Lot 8 (v1.8.0)` — Idempotent Fingerprint Sync, HTTP `429` Retry (`Retry-After`), Full Pagination & Single-Word Titles, Expired Session Detection, `engine="auto"` Sticky Reset & `gcloud` Token Cache**
-2. **`Lot 9 (v1.9.0)` — MCP Tool Annotations (`readOnlyHint`, `destructiveHint`, etc.), Progress & Output Size Limits, and Enterprise `interactSources` (`v1alpha`) Exploration**
-3. **`Lot 10 (v1.10.0)` — Reproducible `uv.lock` & Minimum Dependency Bounds, `mypy` + Coverage Gate + macOS/Windows CI Matrix, Single Version Source & GitHub Releases**
+`Lots 1–8` (`v1.2.0` – `v1.8.0`, 24 consolidated MCP tools, `234` regression tests) are completed and deployed on `main` and PyPI. See **`next-steps.md`** at the repository root for the detailed task-by-task implementation and testing checklists for the upcoming releases:
+1. **`Lot 9 (v1.9.0)` — MCP Tool Annotations (`readOnlyHint`, `destructiveHint`, etc.), Progress & Output Size Limits, and Enterprise `interactSources` (`v1alpha`) Exploration**
+2. **`Lot 10 (v1.10.0)` — Reproducible `uv.lock` & Minimum Dependency Bounds, `mypy` + Coverage Gate + macOS/Windows CI Matrix, Single Version Source & GitHub Releases**
 
 
 ---

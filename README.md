@@ -486,6 +486,9 @@ This project follows strict, transparent versioning. **Every version update and 
   - **How**: Added a thread-safe 50-minute in-memory TTL cache (`clear_gcloud_token_cache()` + `PluginConfig.get_gcloud_token(force_refresh=...)`), single transparent `HTTP 401` refresh-and-retry in `GcpNotebookEnterpriseClient._request()`, and cache invalidation after `gcloud auth login` completes.
 - **Dedicated Lot 8 Regression Suite (`tests/conftest.py`, `tests/test_lot8_sync_retry_pagination.py`, `tests/panel_harness.js`)**:
   - **Why & How**: Added autouse token-cache isolation in `tests/conftest.py`, extended `panel_harness.js` with `engineSelectValue` / `rpcBadge` / `rpcSub` reporting, and added dedicated tests covering every Lot 8 item while keeping the MCP tool surface at exactly `24` consolidated tools.
+- **Roadmap & Handoff Sync (`AGENTS.md`, `next-steps.md`, `README.md`)**:
+  - **Why**: After promoting `v1.8.0` (`364fe12`) to `main` and publishing `agy-gemini-notebook-plugin[all]==1.8.0` on PyPI, record the verified release baseline and shift active handoff tracking to `Lot 9 (v1.9.0)`.
+  - **How**: Recorded commit `364fe12`, annotated tag `v1.8.0`, passing CI/Release workflow runs, and verified PyPI install in `next-steps.md`, and updated `AGENTS.md` Section 4 to focus on upcoming `Lots 9–10`.
 
 ### `v1.7.0` (2026-12-31) — Sidecar Reliability, Headless Login, JSONC Installer, Wheel Hygiene & Workspace Resilience
 

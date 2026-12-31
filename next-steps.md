@@ -188,6 +188,7 @@ This section serves as a **self-contained handoff specification** so a new Antig
 - [x] **Sticky `preferred_engine` reset on `engine="auto"`**: legacy `preferred_engine` migration on load, reset to `"auto"` in `notebook_attach` / `notebook_create` / CLI `attach`, and Sidecar `handleEngineChange()`.
 - [x] **In-memory `gcloud` token cache**: 50-minute TTL cache in `PluginConfig.get_gcloud_token(force_refresh=...)` with single `HTTP 401` refresh-and-retry in `gcp_enterprise_rest.py` and cache clearing on `gcloud auth login`.
 - [x] **Regression tests (`tests/test_lot8_sync_retry_pagination.py`)**: dedicated regression coverage for every item above (including `tests/panel_harness.js` UI checks and `tests/conftest.py` token-cache isolation) while keeping the MCP tool count at `24`.
+- [x] Validated with `ruff check .` (clean), `pytest -v` (`234 passed`), and wheel smoke test; promoted `develop` -> `staging` -> `main` at commit `364fe12`, tagged `v1.8.0`, verified `CI` (runs `52958012400`, `52958257044`, `52958263226`) and `Release to PyPI` (run `52958268943`), and confirmed PyPI availability (`uv pip install --no-cache "agy-gemini-notebook-plugin[all]==1.8.0"` verified).
 
 ---
 
