@@ -1,6 +1,6 @@
 # Next Steps & Implementation Roadmap (`agy-gemini-notebook-plugin`)
 
-This document tracks completed milestones and remaining engineering, testing, and release tasks for `agy-gemini-notebook-plugin`. The plugin is currently deployed in production at **`v1.7.0`** (`24` consolidated MCP tools, `223` passing tests, published on PyPI). See Section 5 for the upcoming **`v1.8.0` – `v1.10.0`** roadmap.
+This document tracks completed milestones and remaining engineering, testing, and release tasks for `agy-gemini-notebook-plugin`. The plugin is currently deployed in production at **`v1.8.0`** (`24` consolidated MCP tools, `234` passing tests, published on PyPI). See Section 5 for the upcoming **`v1.9.0` – `v1.10.0`** roadmap.
 
 ---
 
@@ -180,18 +180,18 @@ This section serves as a **self-contained handoff specification** so a new Antig
 
 ---
 
-### Lot 8 (`v1.8.0`) — Idempotent Sync, HTTP `429` Retry, Full Pagination, Session Expiry & Routing Polish — ⏳ NEXT UP
-- [ ] **Idempotent workspace file sync by content fingerprint**: compute file content fingerprints before upload in `notebook_sync_files` and Sidecar sync to avoid uploading duplicate sources when unchanged files are re-synced.
-- [ ] **HTTP `429` rate-limit retry with `Retry-After`**: handle `HTTP 429` responses across `src/agy_gemini_notebook/engines/google_notebook_v1.py` and `src/agy_gemini_notebook/engines/gcp_enterprise_rest.py`, honoring `Retry-After` headers with bounded backoff and jitter (accounting for the ~20 req/min API quota).
-- [ ] **Complete `nextPageToken` pagination & single-word title matching**: follow `nextPageToken` across list endpoints (`notebooks.list`, `notebooks.sources.list`, `notebooks:listRecentlyViewed`) and ensure single-word notebook titles match reliably in `notebook_invoke`.
-- [ ] **Expired session detection**: inspect Engine 2 cookie expiry timestamps in `notebook_status`, `doctor`, and Sidecar `/api/status` instead of treating any existing session file or keyring entry as valid.
-- [ ] **Sticky `preferred_engine` reset on `engine="auto"`**: clear any stored `preferred_engine` in `.agents/notebook.json` when re-attaching with `engine="auto"` (MCP/CLI `notebook_attach` and Sidecar engine selector).
-- [ ] **In-memory `gcloud` token cache**: cache `gcloud auth print-access-token` in memory (~50 min TTL with single `HTTP 401` refresh-and-retry) in `src/agy_gemini_notebook/config.py` / `src/agy_gemini_notebook/engines/gcp_enterprise_rest.py`.
-- [ ] **Regression tests (`tests/test_lot8_sync_retry_pagination.py`)**: add at least one regression test per item above while keeping the MCP tool count at `24`.
+### Lot 8 (`v1.8.0`) — Idempotent Sync, HTTP `429` Retry, Full Pagination, Session Expiry & Routing Polish — ✅ COMPLETED
+- [x] **Idempotent workspace file sync by content fingerprint**: local `0600` `.agents/notebook_sync.json` SHA-256 ledger (git-ignored, relative POSIX paths only) in `config.py`, `notebook_sync_files` (`force: bool = False`, CLI `sync --force`), pruning on `notebook_delete` / `notebook_delete_sources`, and Sidecar skipped-file toast reporting.
+- [x] **HTTP `429` rate-limit retry with `Retry-After`**: shared `_http_retry.py` helper honoring numeric and HTTP-date `Retry-After` headers with bounded backoff (`3s` base, `60s` cap) and jitter across both `google_notebook_v1.py` and `gcp_enterprise_rest.py`.
+- [x] **Complete `nextPageToken` pagination & single-word title matching**: full pagination with cycle detection across `notebooks.list`, `notebooks.sources.list` (>10 pages), and `notebooks:listRecentlyViewed`, plus single-word title matching in `notebook_invoke`.
+- [x] **Expired session detection**: `inspect_session_expiry()` and `NotebookRpcBridge.inspect_session()` surfacing expired cookies in `notebook_status`, `doctor` (`engine_2.session` = `warn`), Sidecar `/api/status` (no keyring read in `file` mode), and `ui.html` (`Session Expired` badge).
+- [x] **Sticky `preferred_engine` reset on `engine="auto"`**: legacy `preferred_engine` migration on load, reset to `"auto"` in `notebook_attach` / `notebook_create` / CLI `attach`, and Sidecar `handleEngineChange()`.
+- [x] **In-memory `gcloud` token cache**: 50-minute TTL cache in `PluginConfig.get_gcloud_token(force_refresh=...)` with single `HTTP 401` refresh-and-retry in `gcp_enterprise_rest.py` and cache clearing on `gcloud auth login`.
+- [x] **Regression tests (`tests/test_lot8_sync_retry_pagination.py`)**: dedicated regression coverage for every item above (including `tests/panel_harness.js` UI checks and `tests/conftest.py` token-cache isolation) while keeping the MCP tool count at `24`.
 
 ---
 
-### Lot 9 (`v1.9.0`) — MCP Tool Annotations, Progress & Output Size Limits, and Enterprise `interactSources` Exploration — 📋 PLANNED
+### Lot 9 (`v1.9.0`) — MCP Tool Annotations, Progress & Output Size Limits, and Enterprise `interactSources` Exploration — ⏳ NEXT UP
 - [ ] Add MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) across all `24` MCP tools in `src/agy_gemini_notebook/mcp_server.py`.
 - [ ] Add MCP progress reporting on long-running operations (sync, Deep Research, artifact generation/download) and safe output size limits with explicit truncation metadata on large text/history responses.
 - [ ] Explore and optionally integrate `projects.locations.notebooks.interactSources` (`v1alpha`) if a Google Cloud Enterprise test project is available.

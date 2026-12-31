@@ -31,6 +31,7 @@ from agy_gemini_notebook.auth_store import (
     describe_keyring_backend,
     ephemeral_storage_file,
     has_keyring_secret,
+    inspect_session_expiry,
     keyring_username,
     normalize_profile_name,
     read_keyring_secret,
@@ -43,6 +44,7 @@ from agy_gemini_notebook.auth_store import (
 from agy_gemini_notebook.config import (
     NotebookNotFoundError,
     PluginConfig,
+    clear_gcloud_token_cache,
     extract_and_validate_resource_id,
     validate_workspace_file_path,
     validate_workspace_output_path,
@@ -441,19 +443,129 @@ class NotebookRpcBridge:
                     return cand
         return None
 
-    def has_saved_session(self) -> bool:
-        """Check whether a saved `notebooklm` authentication state exists in env, keyring, or on disk."""
-        if os.environ.get("NOTEBOOKLM_AUTH_JSON"):
-            return True
+    def inspect_session(self, *, allow_keyring_read: bool = True) -> dict[str, Any]:
+        """Inspect Engine 2 session presence and cookie expiration timestamps."""
+        env_raw = os.environ.get("NOTEBOOKLM_AUTH_JSON")
+        if env_raw:
+            exp = inspect_session_expiry(env_raw)
+            return {
+                "present": True,
+                "valid": bool(exp["valid_json"] and not exp["expired"]),
+                "expired": bool(exp["expired"]),
+                "expired_cookies": list(exp["expired_cookies"]),
+                "expires_at": exp["expires_at"],
+                "source": "env:NOTEBOOKLM_AUTH_JSON",
+                "error": exp["error"],
+            }
+
         try:
             backend = self.effective_storage_backend
-        except ValueError:
-            return False
+        except ValueError as exc:
+            return {
+                "present": False,
+                "valid": False,
+                "expired": False,
+                "expired_cookies": [],
+                "expires_at": None,
+                "source": "none",
+                "error": str(exc),
+            }
+
         if backend == "keyring" and not self.storage_path:
-            return has_keyring_secret(self.profile)
+            if not allow_keyring_read:
+                present = has_keyring_secret(self.profile)
+                return {
+                    "present": present,
+                    "valid": present,
+                    "expired": False,
+                    "expired_cookies": [],
+                    "expires_at": None,
+                    "source": "keyring" if present else "none",
+                    "error": None,
+                }
+            try:
+                secret = read_keyring_secret(self.profile)
+            except Exception as exc:  # noqa: BLE001
+                return {
+                    "present": False,
+                    "valid": False,
+                    "expired": False,
+                    "expired_cookies": [],
+                    "expires_at": None,
+                    "source": "none",
+                    "error": str(exc),
+                }
+            if not secret:
+                return {
+                    "present": False,
+                    "valid": False,
+                    "expired": False,
+                    "expired_cookies": [],
+                    "expires_at": None,
+                    "source": "none",
+                    "error": None,
+                }
+            exp = inspect_session_expiry(secret)
+            return {
+                "present": True,
+                "valid": bool(exp["valid_json"] and not exp["expired"]),
+                "expired": bool(exp["expired"]),
+                "expired_cookies": list(exp["expired_cookies"]),
+                "expires_at": exp["expires_at"],
+                "source": "keyring",
+                "error": exp["error"],
+            }
+
         if not self.is_available() and not self.storage_path:
-            return False
-        return self.resolve_storage_path() is not None
+            return {
+                "present": False,
+                "valid": False,
+                "expired": False,
+                "expired_cookies": [],
+                "expires_at": None,
+                "source": "none",
+                "error": None,
+            }
+
+        resolved = self.resolve_storage_path()
+        if resolved is None:
+            return {
+                "present": False,
+                "valid": False,
+                "expired": False,
+                "expired_cookies": [],
+                "expires_at": None,
+                "source": "none",
+                "error": None,
+            }
+
+        try:
+            payload = resolved.read_text(encoding="utf-8")
+        except OSError as exc:
+            return {
+                "present": True,
+                "valid": False,
+                "expired": False,
+                "expired_cookies": [],
+                "expires_at": None,
+                "source": "file",
+                "error": str(exc),
+            }
+        exp = inspect_session_expiry(payload)
+        return {
+            "present": True,
+            "valid": bool(exp["valid_json"] and not exp["expired"]),
+            "expired": bool(exp["expired"]),
+            "expired_cookies": list(exp["expired_cookies"]),
+            "expires_at": exp["expires_at"],
+            "source": "file",
+            "error": exp["error"],
+        }
+
+    def has_saved_session(self) -> bool:
+        """Return True when a saved, valid, non-expired `notebooklm` session is available."""
+        info = self.inspect_session()
+        return bool(info["present"] and info["valid"] and not info["expired"])
 
     @staticmethod
     def _resolve_python_executable() -> str:
@@ -525,6 +637,7 @@ class NotebookRpcBridge:
             out_txt = stdout_b.decode("utf-8", errors="replace").strip()
             err_txt = stderr_b.decode("utf-8", errors="replace").strip()
             if proc.returncode == 0:
+                clear_gcloud_token_cache()
                 return {
                     "status": "authenticated",
                     "authenticated": True,

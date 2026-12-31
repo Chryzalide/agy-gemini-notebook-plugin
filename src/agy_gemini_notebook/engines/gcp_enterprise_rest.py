@@ -8,6 +8,7 @@ Implements the official NotebookLM Enterprise API documented at:
 
 from __future__ import annotations
 
+import asyncio
 import mimetypes
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,11 @@ from agy_gemini_notebook.config import (
     validate_gcp_location,
     validate_gcp_project_number,
     validate_workspace_file_path,
+)
+from agy_gemini_notebook.engines._http_retry import (
+    MAX_PAGINATION_PAGES,
+    MAX_RATE_LIMIT_RETRIES,
+    compute_rate_limit_delay,
 )
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MiB safety limit for in-memory upload
@@ -121,8 +127,13 @@ class GcpNotebookEnterpriseClient:
             f"/upload/v1alpha/projects/{project}/locations/{loc}"
         )
 
-    def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
-        token = self.config.get_gcloud_token()
+    def _headers(
+        self,
+        extra: dict[str, str] | None = None,
+        *,
+        force_refresh: bool = False,
+    ) -> dict[str, str]:
+        token = self.config.get_gcloud_token(force_refresh=force_refresh)
         headers = {
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
@@ -131,6 +142,48 @@ class GcpNotebookEnterpriseClient:
             headers.update(extra)
         return headers
 
+    async def _request(
+        self,
+        method: str,
+        url: str,
+        *,
+        notebook_id: str | None = None,
+        timeout: float = 30.0,
+        extra_headers: dict[str, str] | None = None,
+        json_body: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+        content: bytes | None = None,
+    ) -> httpx.Response:
+        auth_retried = False
+        force_refresh_next = False
+        rate_limit_retries = 0
+        async with self._client(timeout=timeout) as client:
+            while True:
+                req_headers = self._headers(extra=extra_headers, force_refresh=force_refresh_next)
+                force_refresh_next = False
+                resp = await client.request(
+                    method,
+                    url,
+                    headers=req_headers,
+                    json=json_body,
+                    params=params,
+                    content=content,
+                )
+                if resp.status_code == 401 and not auth_retried:
+                    auth_retried = True
+                    force_refresh_next = True
+                    continue
+                if resp.status_code == 429 and rate_limit_retries < MAX_RATE_LIMIT_RETRIES:
+                    delay = compute_rate_limit_delay(
+                        resp.headers.get("Retry-After"),
+                        rate_limit_retries,
+                    )
+                    rate_limit_retries += 1
+                    await asyncio.sleep(delay)
+                    continue
+                _raise_for_notebook_response(resp, notebook_id)
+                return resp
+
     # -------------------------------------------------------------------------
     # Notebooks CRUD & Sharing (`projects.locations.notebooks`)
     # -------------------------------------------------------------------------
@@ -138,32 +191,46 @@ class GcpNotebookEnterpriseClient:
     async def create_notebook(self, title: str) -> dict[str, Any]:
         """Create a new Gemini Notebook (`POST .../notebooks`)."""
         url = f"{self.base_url}/notebooks"
-        async with self._client(timeout=30.0) as client:
-            resp = await client.post(url, headers=self._headers(), json={"title": title})
-            resp.raise_for_status()
-            return resp.json()
+        resp = await self._request("POST", url, json_body={"title": title}, timeout=30.0)
+        return resp.json()
 
     async def get_notebook(self, notebook_id: str) -> dict[str, Any]:
         """Get a Gemini Notebook and its sources (`GET .../notebooks/{notebookId}`)."""
         safe_nb = _safe_segment(notebook_id, "notebook_id")
         url = f"{self.base_url}/notebooks/{safe_nb}"
-        async with self._client(timeout=30.0) as client:
-            resp = await client.get(url, headers=self._headers())
-            _raise_for_notebook_response(resp, notebook_id)
-            return resp.json()
+        resp = await self._request("GET", url, notebook_id=notebook_id, timeout=30.0)
+        return resp.json()
 
-    async def list_recently_viewed(self, page_size: int = 50) -> list[dict[str, Any]]:
-        """List recently viewed notebooks (`GET .../notebooks:listRecentlyViewed`)."""
+    async def list_recently_viewed(
+        self,
+        page_size: int = 50,
+        page_token: str | None = None,
+        *,
+        max_results: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """List recently viewed notebooks (`GET .../notebooks:listRecentlyViewed`), following `nextPageToken`."""
         url = f"{self.base_url}/notebooks:listRecentlyViewed"
-        async with self._client(timeout=30.0) as client:
-            resp = await client.get(
-                url,
-                headers=self._headers(),
-                params={"pageSize": page_size},
-            )
-            resp.raise_for_status()
+        notebooks: list[dict[str, Any]] = []
+        current_token = page_token
+        seen_tokens: set[str] = {page_token} if page_token else set()
+
+        for _ in range(MAX_PAGINATION_PAGES):
+            params: dict[str, Any] = {"pageSize": page_size}
+            if current_token:
+                params["pageToken"] = current_token
+            resp = await self._request("GET", url, params=params, timeout=30.0)
             data = resp.json()
-            return data.get("notebooks", [])
+            if not isinstance(data, dict):
+                break
+            notebooks.extend(data.get("notebooks", []) or [])
+            if max_results is not None and len(notebooks) >= max_results:
+                return notebooks[:max_results]
+            next_token = str(data.get("nextPageToken") or "").strip()
+            if not next_token or next_token in seen_tokens:
+                break
+            seen_tokens.add(next_token)
+            current_token = next_token
+        return notebooks
 
     async def batch_delete_notebooks(self, notebook_ids: list[str]) -> dict[str, Any]:
         """Delete one or more notebooks (`POST .../notebooks:batchDelete`)."""
@@ -174,10 +241,8 @@ class GcpNotebookEnterpriseClient:
             for n in notebook_ids
         ]
         url = f"{self.base_url}/notebooks:batchDelete"
-        async with self._client(timeout=30.0) as client:
-            resp = await client.post(url, headers=self._headers(), json={"names": names})
-            resp.raise_for_status()
-            return resp.json()
+        resp = await self._request("POST", url, json_body={"names": names}, timeout=30.0)
+        return resp.json()
 
     async def share_notebook(
         self,
@@ -200,10 +265,14 @@ class GcpNotebookEnterpriseClient:
             "accountAndRoles": [{"email": email, "role": role}],
             "notifyViaEmail": notify_via_email,
         }
-        async with self._client(timeout=30.0) as client:
-            resp = await client.post(url, headers=self._headers(), json=payload)
-            _raise_for_notebook_response(resp, notebook_id)
-            return resp.json()
+        resp = await self._request(
+            "POST",
+            url,
+            notebook_id=notebook_id,
+            json_body=payload,
+            timeout=30.0,
+        )
+        return resp.json()
 
     # -------------------------------------------------------------------------
     # Sources Ingestion & Management (`projects.locations.notebooks.sources`)
@@ -224,14 +293,14 @@ class GcpNotebookEnterpriseClient:
         """
         safe_nb = _safe_segment(notebook_id, "notebook_id")
         url = f"{self.base_url}/notebooks/{safe_nb}/sources:batchCreate"
-        async with self._client(timeout=60.0) as client:
-            resp = await client.post(
-                url,
-                headers=self._headers(),
-                json={"userContents": user_contents},
-            )
-            _raise_for_notebook_response(resp, notebook_id)
-            return resp.json()
+        resp = await self._request(
+            "POST",
+            url,
+            notebook_id=notebook_id,
+            json_body={"userContents": user_contents},
+            timeout=60.0,
+        )
+        return resp.json()
 
     async def upload_file_source(
         self,
@@ -259,27 +328,28 @@ class GcpNotebookEnterpriseClient:
         raw_bytes = path.read_bytes()
 
         url = f"{self.upload_base_url}/notebooks/{safe_nb}/sources:uploadFile"
-        headers = self._headers(
-            {
-                "X-Goog-Upload-File-Name": file_name,
-                "X-Goog-Upload-Protocol": "raw",
-                "Content-Type": content_type,
-            }
+        extra_headers = {
+            "X-Goog-Upload-File-Name": file_name,
+            "X-Goog-Upload-Protocol": "raw",
+            "Content-Type": content_type,
+        }
+        resp = await self._request(
+            "POST",
+            url,
+            notebook_id=notebook_id,
+            extra_headers=extra_headers,
+            content=raw_bytes,
+            timeout=120.0,
         )
-        async with self._client(timeout=120.0) as client:
-            resp = await client.post(url, headers=headers, content=raw_bytes)
-            _raise_for_notebook_response(resp, notebook_id)
-            return resp.json()
+        return resp.json()
 
     async def get_source(self, notebook_id: str, source_id: str) -> dict[str, Any]:
         """Get metadata and ingestion status of a source (`GET .../sources/{sourceId}`)."""
         safe_nb = _safe_segment(notebook_id, "notebook_id")
         safe_src = _safe_segment(source_id, "source_id")
         url = f"{self.base_url}/notebooks/{safe_nb}/sources/{safe_src}"
-        async with self._client(timeout=30.0) as client:
-            resp = await client.get(url, headers=self._headers())
-            _raise_for_notebook_response(resp, notebook_id)
-            return resp.json()
+        resp = await self._request("GET", url, notebook_id=notebook_id, timeout=30.0)
+        return resp.json()
 
     async def batch_delete_sources(
         self,
@@ -295,10 +365,14 @@ class GcpNotebookEnterpriseClient:
             for s in source_ids
         ]
         url = f"{self.base_url}/notebooks/{safe_nb}/sources:batchDelete"
-        async with self._client(timeout=30.0) as client:
-            resp = await client.post(url, headers=self._headers(), json={"names": names})
-            _raise_for_notebook_response(resp, notebook_id)
-            return resp.json()
+        resp = await self._request(
+            "POST",
+            url,
+            notebook_id=notebook_id,
+            json_body={"names": names},
+            timeout=30.0,
+        )
+        return resp.json()
 
     # -------------------------------------------------------------------------
     # Audio Overviews (`projects.locations.notebooks.audioOverviews`)
@@ -324,14 +398,14 @@ class GcpNotebookEnterpriseClient:
                 {"id": extract_and_validate_resource_id(sid, "source_id")} for sid in source_ids
             ]
 
-        async with self._client(timeout=60.0) as client:
-            resp = await client.post(
-                url,
-                headers=self._headers(),
-                json={"generationOptions": generation_options},
-            )
-            _raise_for_notebook_response(resp, notebook_id)
-            return resp.json()
+        resp = await self._request(
+            "POST",
+            url,
+            notebook_id=notebook_id,
+            json_body={"generationOptions": generation_options},
+            timeout=60.0,
+        )
+        return resp.json()
 
     async def delete_audio_overview(
         self,
@@ -342,10 +416,8 @@ class GcpNotebookEnterpriseClient:
         safe_nb = _safe_segment(notebook_id, "notebook_id")
         safe_audio = _safe_segment(audio_overview_id, "audio_overview_id")
         url = f"{self.base_url}/notebooks/{safe_nb}/audioOverviews/{safe_audio}"
-        async with self._client(timeout=30.0) as client:
-            resp = await client.delete(url, headers=self._headers())
-            _raise_for_notebook_response(resp, notebook_id)
-            return resp.json()
+        resp = await self._request("DELETE", url, notebook_id=notebook_id, timeout=30.0)
+        return resp.json()
 
     # -------------------------------------------------------------------------
     # Optional Enterprise Grounded Q&A (`servingConfigs:answer`)
@@ -385,10 +457,8 @@ class GcpNotebookEnterpriseClient:
         if session_id:
             payload["session"] = session_id
 
-        async with self._client(timeout=60.0) as client:
-            resp = await client.post(url, headers=self._headers(), json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+        resp = await self._request("POST", url, json_body=payload, timeout=60.0)
+        data = resp.json()
 
         answer_obj = data.get("answer", {})
         answer_text = answer_obj.get("answerText", "")

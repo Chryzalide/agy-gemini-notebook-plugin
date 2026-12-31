@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import subprocess
 import threading
 import time
+from collections.abc import Iterable
+from contextlib import suppress
 from fnmatch import fnmatchcase
 from itertools import pairwise
 from pathlib import Path
@@ -29,6 +32,11 @@ _CONSUMER_RESOURCE_NAME_RE = re.compile(
 _ADC_TOKEN_TTL_SECONDS = 3000.0  # 50 minutes (proactively refresh before 1-hour GCP expiry)
 _ADC_TOKEN_LOCK = threading.Lock()
 _ADC_TOKEN_CACHE: dict[str, Any] = {"token": None, "expires_at": 0.0}
+_GCLOUD_TOKEN_TTL_SECONDS = 3000.0  # 50 minutes (proactively refresh before 1-hour GCP expiry)
+_GCLOUD_TOKEN_LOCK = threading.Lock()
+_GCLOUD_TOKEN_CACHE: dict[str, Any] = {"token": None, "expires_at": 0.0}
+_SYNC_LEDGER_VERSION = 1
+_SYNC_HASH_CHUNK_BYTES = 1024 * 1024  # 1 MiB streaming SHA-256 read buffer
 # Credential stores, refused even when the workspace root itself points inside one of them.
 _CREDENTIAL_DIR_NAMES: frozenset[str] = frozenset(
     {
@@ -153,6 +161,13 @@ def clear_adc_token_cache() -> None:
     with _ADC_TOKEN_LOCK:
         _ADC_TOKEN_CACHE["token"] = None
         _ADC_TOKEN_CACHE["expires_at"] = 0.0
+
+
+def clear_gcloud_token_cache() -> None:
+    """Clear the cached `gcloud auth print-access-token` OAuth token."""
+    with _GCLOUD_TOKEN_LOCK:
+        _GCLOUD_TOKEN_CACHE["token"] = None
+        _GCLOUD_TOKEN_CACHE["expires_at"] = 0.0
 
 
 def validate_gcp_endpoint_location(value: str) -> str:
@@ -491,6 +506,17 @@ class WorkspaceNotebookBinding(BaseModel):
             return None
         return extract_and_validate_resource_id(v, "gcp_engine_id")
 
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_legacy_preferred_engine(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "preferred_engine" in data:
+            normalized = dict(data)
+            legacy_engine = normalized.pop("preferred_engine")
+            if "engine" not in normalized and legacy_engine is not None:
+                normalized["engine"] = legacy_engine
+            return normalized
+        return data
+
     @model_validator(mode="after")
     def _normalize_no_active_sources(self) -> WorkspaceNotebookBinding:
         if self.active_source_ids or not self.no_active_sources:
@@ -554,10 +580,18 @@ class PluginConfig(BaseModel):
         default_factory=lambda: os.environ.get("NOTEBOOKLM_STORAGE_BACKEND")
     )
 
-    def get_gcloud_token(self) -> str:
-        """Retrieve a valid OAuth2 Bearer token from env or `gcloud auth print-access-token`."""
+    def get_gcloud_token(self, force_refresh: bool = False) -> str:
+        """Retrieve a cached OAuth2 Bearer token from env or `gcloud auth print-access-token`."""
         if self.gcp_access_token:
             return self.gcp_access_token.strip()
+
+        now = time.monotonic()
+        with _GCLOUD_TOKEN_LOCK:
+            cached_tok = _GCLOUD_TOKEN_CACHE.get("token")
+            expires_at = float(_GCLOUD_TOKEN_CACHE.get("expires_at") or 0.0)
+            if not force_refresh and cached_tok and now < expires_at:
+                return str(cached_tok)
+
         try:
             result = subprocess.run(
                 ["gcloud", "auth", "print-access-token"],
@@ -566,12 +600,21 @@ class PluginConfig(BaseModel):
                 check=True,
                 timeout=10,
             )
-            return result.stdout.strip()
+            token = result.stdout.strip()
+            if not token:
+                raise ValueError("Empty token returned by gcloud.")
         except Exception as exc:
+            if force_refresh:
+                clear_gcloud_token_cache()
             raise RuntimeError(
                 "Unable to obtain Google Cloud access token. "
                 "Run `gcloud auth login` or set GCP_ACCESS_TOKEN."
             ) from exc
+
+        with _GCLOUD_TOKEN_LOCK:
+            _GCLOUD_TOKEN_CACHE["token"] = token
+            _GCLOUD_TOKEN_CACHE["expires_at"] = time.monotonic() + _GCLOUD_TOKEN_TTL_SECONDS
+        return token
 
     def get_notebook_v1_token(self, force_refresh: bool = False) -> str:
         """Retrieve a cached OAuth2 ADC Bearer token for `notebook.googleapis.com/v1`."""
@@ -690,6 +733,121 @@ def save_workspace_binding(
         encoding="utf-8",
     )
     return path
+
+
+def compute_file_sha256(path: Path) -> str:
+    """Compute the streaming SHA-256 hex digest of a local file."""
+    hasher = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(_SYNC_HASH_CHUNK_BYTES)
+            if not chunk:
+                break
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def get_sync_ledger_path(workspace_dir: str | Path | None = None) -> Path:
+    """Return the path to `.agents/notebook_sync.json` inside the target workspace."""
+    base = resolve_workspace_dir(workspace_dir)
+    if base == Path("/"):
+        raise ValueError("Refusing to use filesystem root '/' as workspace directory.")
+    return base / ".agents" / "notebook_sync.json"
+
+
+def load_sync_ledger(
+    workspace_dir: str | Path | None = None,
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Load the per-workspace content-fingerprint sync ledger (relative POSIX paths only)."""
+    path = get_sync_ledger_path(workspace_dir)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return {}
+        raw_notebooks = data.get("notebooks")
+        if not isinstance(raw_notebooks, dict):
+            return {}
+        ledger: dict[str, dict[str, dict[str, Any]]] = {}
+        for nb_id, entries in raw_notebooks.items():
+            if not isinstance(nb_id, str) or not isinstance(entries, dict):
+                continue
+            cleaned_entries: dict[str, dict[str, Any]] = {}
+            for rel_key, meta in entries.items():
+                if isinstance(rel_key, str) and isinstance(meta, dict):
+                    cleaned_entries[rel_key] = dict(meta)
+            ledger[nb_id] = cleaned_entries
+        return ledger
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        return {}
+
+
+def save_sync_ledger(
+    notebooks_map: dict[str, dict[str, dict[str, Any]]],
+    workspace_dir: str | Path | None = None,
+) -> Path:
+    """Persist the workspace sync ledger with owner-only `0600` permissions."""
+    path = get_sync_ledger_path(workspace_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "version": _SYNC_LEDGER_VERSION,
+        "notebooks": notebooks_map,
+    }
+    path.write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    with suppress(OSError):
+        os.chmod(path, 0o600)
+    return path
+
+
+def prune_sync_ledger_notebooks(
+    notebook_ids: Iterable[str],
+    workspace_dir: str | Path | None = None,
+) -> None:
+    """Remove deleted notebook entries from `.agents/notebook_sync.json` if present."""
+    path = get_sync_ledger_path(workspace_dir)
+    if not path.is_file():
+        return
+    ledger = load_sync_ledger(workspace_dir)
+    changed = False
+    for raw_id in notebook_ids:
+        if raw_id in ledger:
+            ledger.pop(raw_id, None)
+            changed = True
+    if changed:
+        save_sync_ledger(ledger, workspace_dir)
+
+
+def prune_sync_ledger_sources(
+    notebook_id: str,
+    source_ids: Iterable[str],
+    workspace_dir: str | Path | None = None,
+) -> None:
+    """Remove deleted source entries for `notebook_id` from `.agents/notebook_sync.json`."""
+    path = get_sync_ledger_path(workspace_dir)
+    if not path.is_file():
+        return
+    ledger = load_sync_ledger(workspace_dir)
+    nb_entries = ledger.get(notebook_id)
+    if not nb_entries:
+        return
+    target_sources = {str(sid) for sid in source_ids if str(sid)}
+    if not target_sources:
+        return
+    remaining = {
+        rel_key: meta
+        for rel_key, meta in nb_entries.items()
+        if str(meta.get("source_id") or "") not in target_sources
+    }
+    if len(remaining) != len(nb_entries):
+        if remaining:
+            ledger[notebook_id] = remaining
+        else:
+            ledger.pop(notebook_id, None)
+        save_sync_ledger(ledger, workspace_dir)
 
 
 def describe_environment(workspace_dir: str | Path | None = None) -> dict[str, Any]:

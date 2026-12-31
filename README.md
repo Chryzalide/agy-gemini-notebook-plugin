@@ -1,6 +1,6 @@
 # 📓 Gemini Notebook by Chryzalide (`agy-gemini-notebook-plugin`)
 
-![Version](https://img.shields.io/badge/version-v1.7.0-blue)
+![Version](https://img.shields.io/badge/version-v1.8.0-blue)
 [![PyPI](https://img.shields.io/pypi/v/agy-gemini-notebook-plugin?color=3776AB&logo=pypi&logoColor=white)](https://pypi.org/project/agy-gemini-notebook-plugin/)
 [![CI](https://github.com/Chryzalide/agy-gemini-notebook-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/Chryzalide/agy-gemini-notebook-plugin/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)
@@ -40,7 +40,7 @@ Google's official `notebook.googleapis.com` Public Preview is a welcome step for
 
 ### Why Official-First, Workspace-Bound & 24 Consolidated Tools?
 
-| Capability / Dimension | Official Google API & Remote MCP (`notebook.googleapis.com`) | Typical Unofficial RPC-Only MCP Wrappers | **Gemini Notebook by Chryzalide (`v1.7.0`)** |
+| Capability / Dimension | Official Google API & Remote MCP (`notebook.googleapis.com`) | Typical Unofficial RPC-Only MCP Wrappers | **Gemini Notebook by Chryzalide (`v1.8.0`)** |
 | :--- | :--- | :--- | :--- |
 | **API Compliance & Strict Mode** | 100% official `v1` preview (no local MCP file upload) | Unofficial `batchexecute` RPCs only | **Official-First Tri-Engine** (`v1` + `v1alpha` + optional `NOTEBOOK_STRICT_OFFICIAL_ONLY=1`) |
 | **Account Coverage** | Personal Google Accounts only | Personal consumer accounts (`notebooklm.google.com`) | **Both Personal & Workspace/Enterprise** (`GCP_PROJECT_ID` + `GCP_PROJECT_NUMBER`) |
@@ -417,7 +417,7 @@ agy-gemini-notebook delete <notebook_id> --confirm
 agy-gemini-notebook create "WebGPU Compute Patterns" --alias webgpu
 agy-gemini-notebook research "WebGPU subgroup operations performance" --mode deep
 
-# Sync local markdown/PDF specs into the active notebook
+# Sync local markdown/PDF specs into the active notebook (SHA-256 deduplicated; use --force to re-upload)
 agy-gemini-notebook sync README.md docs/architecture.md
 
 # List, download into workspace, export to Docs/Sheets, or revise Studio artifacts
@@ -463,6 +463,29 @@ agy-gemini-notebook artifacts revise-slide <artifact_id> --slide-index 0 --promp
 ## 📦 Versioning & Changelog
 
 This project follows strict, transparent versioning. **Every version update and change made to the repository must be documented, explained, and recorded in this section of `README.md`** (and kept synchronized across `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`).
+
+### `v1.8.0` (2026-12-31) — Idempotent Fingerprint Sync, HTTP `429` Retry, Full Pagination, Session Expiry Detection, Auto-Engine Reset & `gcloud` Token Cache
+
+- **Idempotent Workspace File Sync by SHA-256 Fingerprint (`src/agy_gemini_notebook/config.py`, `src/agy_gemini_notebook/mcp_server.py`, `src/agy_gemini_notebook/cli.py`, `sidecars/notebook_context_panel/server.py`, `sidecars/notebook_context_panel/ui.html`, `.gitignore`)**:
+  - **Why**: Re-syncing project documentation through `notebook_sync_files` or the Sidecar UI previously re-uploaded unchanged files as duplicate notebook sources.
+  - **How**: Added a local `0600` content-fingerprint ledger (`.agents/notebook_sync.json`, git-ignored and keyed strictly by notebook ID and workspace-relative POSIX path with streaming SHA-256 digests). `notebook_sync_files` skips unchanged files (`skipped_count`, `reason: "unchanged_fingerprint"`) unless `force=True` (CLI: `agy-gemini-notebook sync --force`), deduplicates repeated paths within the same batch, prunes deleted notebooks/sources on `notebook_delete` and `notebook_delete_sources`, and updates the Sidecar toast to report skipped unchanged files.
+- **HTTP `429` Rate-Limit Retry with `Retry-After` (`src/agy_gemini_notebook/engines/_http_retry.py`, `src/agy_gemini_notebook/engines/google_notebook_v1.py`, `src/agy_gemini_notebook/engines/gcp_enterprise_rest.py`)**:
+  - **Why**: Official Gemini Notebook and Discovery Engine endpoints enforce ~20 requests/minute quotas, and single `HTTP 429` responses previously aborted operations immediately.
+  - **How**: Added shared `_http_retry.py` helpers parsing numeric and HTTP-date `Retry-After` headers with bounded exponential backoff (`3s` base, `60s` cap, small jitter, up to `3` retries). Wired retry handling into both `GoogleNotebookV1Client._request()` (raising structured `code="rate_limited"` on exhaustion) and a centralized `GcpNotebookEnterpriseClient._request()`.
+- **Complete `nextPageToken` Pagination & Single-Word Title Matching (`src/agy_gemini_notebook/engines/google_notebook_v1.py`, `src/agy_gemini_notebook/engines/gcp_enterprise_rest.py`, `src/agy_gemini_notebook/mcp_server.py`)**:
+  - **Why**: `notebooks.list` and `notebooks:listRecentlyViewed` read only the first page, `notebooks.sources.list` stopped after 10 pages, and `notebook_invoke` only searched remote titles when `target` contained spaces—missing single-word notebook titles such as `"Roadmap"` or `"Security"`.
+  - **How**: Followed `nextPageToken` across all list endpoints with cycle detection (`seen_tokens`) and a `1000`-page safety guard, added `_fetch_notebooks_list()` so `notebook_list(query=...)` and target resolution inspect every page, and updated `_resolve_notebook_target_async()` to resolve single-word and multi-word titles (priority: alias, canonical path, bound ID/title, UUID, exact ID, exact case-insensitive title, substring match).
+- **Expired Engine 2 Session Detection (`src/agy_gemini_notebook/auth_store.py`, `src/agy_gemini_notebook/engines/rpc_bridge.py`, `src/agy_gemini_notebook/doctor.py`, `src/agy_gemini_notebook/mcp_server.py`, `sidecars/notebook_context_panel/`)**:
+  - **Why**: `notebook_status`, `doctor`, and Sidecar `/api/status` previously treated any existing session file, keyring entry, or `NOTEBOOKLM_AUTH_JSON` payload as valid even after critical auth cookies had expired.
+  - **How**: Added `inspect_session_expiry()` (handling seconds and Firefox 142+ millisecond/microsecond epochs, preserving empty/session-cookie fixtures, and never leaking secret values) and `NotebookRpcBridge.inspect_session(allow_keyring_read=...)` (avoiding keyring reads in `file` mode). Surfaced `session_present`, `session_expired`, `expired_cookies`, and `session_expires_at` across `notebook_status`, `doctor` (`engine_2.session` = `warn`), Sidecar `/api/status`, and `ui.html` (`Session Expired` badge).
+- **Sticky `preferred_engine` Reset on `engine="auto"` (`src/agy_gemini_notebook/config.py`, `src/agy_gemini_notebook/mcp_server.py`, `sidecars/notebook_context_panel/`)**:
+  - **Why**: Re-attaching a workspace with `engine="auto"` previously kept the previously stored engine (`existing.engine`), and legacy `.agents/notebook.json` files using `preferred_engine` prevented returning to Official-First automatic routing.
+  - **How**: Normalized legacy `preferred_engine` keys into `engine` on load (dropping the legacy key on save), updated `notebook_attach` and `notebook_create` so `engine="auto"` always resets the stored engine to `"auto"`, and added `handleEngineChange()` in `ui.html` so switching the Sidecar dropdown to `Auto (Official-First)` persists the reset (preserving `no_active_sources` when all sources are unchecked).
+- **In-Memory `gcloud` Token Cache (`src/agy_gemini_notebook/config.py`, `src/agy_gemini_notebook/engines/gcp_enterprise_rest.py`, `src/agy_gemini_notebook/engines/rpc_bridge.py`)**:
+  - **Why**: Engine 1b spawned a `gcloud auth print-access-token` subprocess on every REST call and did not transparently recover from an expired token on `HTTP 401`.
+  - **How**: Added a thread-safe 50-minute in-memory TTL cache (`clear_gcloud_token_cache()` + `PluginConfig.get_gcloud_token(force_refresh=...)`), single transparent `HTTP 401` refresh-and-retry in `GcpNotebookEnterpriseClient._request()`, and cache invalidation after `gcloud auth login` completes.
+- **Dedicated Lot 8 Regression Suite (`tests/conftest.py`, `tests/test_lot8_sync_retry_pagination.py`, `tests/panel_harness.js`)**:
+  - **Why & How**: Added autouse token-cache isolation in `tests/conftest.py`, extended `panel_harness.js` with `engineSelectValue` / `rpcBadge` / `rpcSub` reporting, and added dedicated tests covering every Lot 8 item while keeping the MCP tool surface at exactly `24` consolidated tools.
 
 ### `v1.7.0` (2026-12-31) — Sidecar Reliability, Headless Login, JSONC Installer, Wheel Hygiene & Workspace Resilience
 

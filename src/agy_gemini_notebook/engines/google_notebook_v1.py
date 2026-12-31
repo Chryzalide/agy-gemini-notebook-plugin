@@ -31,6 +31,11 @@ from agy_gemini_notebook.config import (
     validate_gcp_project_id,
     validate_workspace_file_path,
 )
+from agy_gemini_notebook.engines._http_retry import (
+    MAX_PAGINATION_PAGES,
+    MAX_RATE_LIMIT_RETRIES,
+    compute_rate_limit_delay,
+)
 from agy_gemini_notebook.engines.gcp_enterprise_rest import EXT_MIME_OVERRIDES
 
 NOTEBOOK_V1_BASE_URL = "https://notebook.googleapis.com/v1"
@@ -273,6 +278,16 @@ class GoogleNotebookV1Client:
                     f"signed in to {NOTEBOOK_WEB_INITIALIZE_URL} at least once (required in Public Preview)."
                 ),
             )
+        if status == 429:
+            raise GoogleNotebookV1Error(
+                f"Official Gemini Notebook API v1 rate limit exceeded (HTTP 429): {body_text}",
+                status_code=429,
+                code="rate_limited",
+                remediation=(
+                    "Wait briefly and retry. Google's Gemini Notebook API enforces a quota "
+                    "of roughly 20 requests per minute during Public Preview."
+                ),
+            )
         if status == 401:
             raise GoogleNotebookV1Error(
                 f"Official Gemini Notebook API v1 authentication expired or invalid (401): {body_text}",
@@ -301,13 +316,17 @@ class GoogleNotebookV1Client:
         include_auth: bool = True,
         timeout: float = 30.0,
     ) -> httpx.Response:
+        auth_retried = False
+        force_refresh_next = False
+        rate_limit_retries = 0
         async with self._client(timeout=timeout) as client:
-            for attempt in range(2):
+            while True:
                 req_headers = (
-                    self._auth_headers(force_refresh=(attempt == 1), extra=headers)
+                    self._auth_headers(force_refresh=force_refresh_next, extra=headers)
                     if include_auth
                     else dict(headers or {})
                 )
+                force_refresh_next = False
                 resp = await client.request(
                     method,
                     url,
@@ -316,29 +335,57 @@ class GoogleNotebookV1Client:
                     headers=req_headers,
                     content=content,
                 )
-                if resp.status_code == 401 and include_auth and attempt == 0:
+                if resp.status_code == 401 and include_auth and not auth_retried:
+                    auth_retried = True
+                    force_refresh_next = True
+                    continue
+                if resp.status_code == 429 and rate_limit_retries < MAX_RATE_LIMIT_RETRIES:
+                    delay = compute_rate_limit_delay(
+                        resp.headers.get("Retry-After"),
+                        rate_limit_retries,
+                    )
+                    rate_limit_retries += 1
+                    await asyncio.sleep(delay)
                     continue
                 self._raise_for_api_error(resp)
                 return resp
-        raise GoogleNotebookV1Error("Unexpected retry exhaustion.", code="api_error")
 
     async def list_notebooks(
         self,
         page_size: int = 25,
         page_token: str | None = None,
         owner_only: bool = False,
+        *,
+        max_results: int | None = None,
     ) -> list[dict[str, Any]]:
-        """List accessible notebooks via `GET /v1/notebooks`."""
+        """List accessible notebooks via `GET /v1/notebooks`, following `nextPageToken`."""
         clamped_size = max(1, min(100, int(page_size)))
-        params: dict[str, Any] = {"pageSize": clamped_size}
-        if page_token:
-            params["pageToken"] = page_token
-        if owner_only:
-            params["filter"] = "notebook.is_owner = true"
-        resp = await self._request("GET", f"{NOTEBOOK_V1_BASE_URL}/notebooks", params=params)
-        data = resp.json()
-        raw_items = data.get("notebooks", []) if isinstance(data, dict) else []
-        return [_normalize_v1_notebook(nb) for nb in raw_items if isinstance(nb, dict)]
+        notebooks: list[dict[str, Any]] = []
+        current_token = page_token
+        seen_tokens: set[str] = {page_token} if page_token else set()
+
+        for _ in range(MAX_PAGINATION_PAGES):
+            params: dict[str, Any] = {"pageSize": clamped_size}
+            if current_token:
+                params["pageToken"] = current_token
+            if owner_only:
+                params["filter"] = "notebook.is_owner = true"
+            resp = await self._request("GET", f"{NOTEBOOK_V1_BASE_URL}/notebooks", params=params)
+            data = resp.json()
+            if not isinstance(data, dict):
+                break
+            raw_items = data.get("notebooks", []) or []
+            for nb in raw_items:
+                if isinstance(nb, dict):
+                    notebooks.append(_normalize_v1_notebook(nb))
+            if max_results is not None and len(notebooks) >= max_results:
+                return notebooks[:max_results]
+            next_token = str(data.get("nextPageToken") or "").strip()
+            if not next_token or next_token in seen_tokens:
+                break
+            seen_tokens.add(next_token)
+            current_token = next_token
+        return notebooks
 
     async def list_sources(self, notebook_id: str, page_size: int = 100) -> list[dict[str, Any]]:
         """List all sources in a notebook via `GET /v1/notebooks/{id}/sources`."""
@@ -346,8 +393,9 @@ class GoogleNotebookV1Client:
         clamped_size = max(1, min(100, int(page_size)))
         sources: list[dict[str, Any]] = []
         page_token: str | None = None
+        seen_tokens: set[str] = set()
 
-        for _ in range(10):
+        for _ in range(MAX_PAGINATION_PAGES):
             params: dict[str, Any] = {"pageSize": clamped_size}
             if page_token:
                 params["pageToken"] = page_token
@@ -362,9 +410,11 @@ class GoogleNotebookV1Client:
             for item in data.get("sources", []) or []:
                 if isinstance(item, dict):
                     sources.append(_normalize_v1_source(item))
-            page_token = data.get("nextPageToken")
-            if not page_token:
+            next_token = str(data.get("nextPageToken") or "").strip()
+            if not next_token or next_token in seen_tokens:
                 break
+            seen_tokens.add(next_token)
+            page_token = next_token
         return sources
 
     async def get_source(self, notebook_id: str, source_id: str) -> dict[str, Any]:

@@ -274,13 +274,16 @@ async def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
             workspace_dir=args.workspace,
         )
     if cmd == "sync":
-        return await notebook_sync_files(
-            file_paths=args.files,
-            notebook_id=args.notebook_id,
-            wait=args.wait,
-            engine=args.engine,
-            workspace_dir=args.workspace,
-        )
+        sync_kwargs: dict[str, Any] = {
+            "file_paths": args.files,
+            "notebook_id": args.notebook_id,
+            "wait": args.wait,
+            "engine": args.engine,
+            "workspace_dir": args.workspace,
+        }
+        if getattr(args, "force", False):
+            sync_kwargs["force"] = True
+        return await notebook_sync_files(**sync_kwargs)
     if cmd == "add-source":
         return await notebook_add_source(
             source_type=args.type,
@@ -751,6 +754,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("files", nargs="+", help="Local file paths to upload.")
     p_sync.add_argument("-n", "--notebook-id", default=None, help="Notebook ID or alias.")
     p_sync.add_argument("--wait", action="store_true", help="Wait for indexing to complete.")
+    p_sync.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-upload files even when their content fingerprint has not changed.",
+    )
 
     # add-source
     p_add = sub.add_parser("add-source", help="Add text, web URL, YouTube, or Google Drive source.")

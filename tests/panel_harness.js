@@ -13,6 +13,7 @@ const {
   workspaceUris,
   nextWorkspaceUris,
   selectAllChecked,
+  engineSelectValue,
   attached: attachedOverride,
 } = JSON.parse(rawScenario);
 const attached = attachedOverride === undefined ? { notebook_id: "nb-1", title: "Specs" } : attachedOverride;
@@ -104,6 +105,9 @@ byId("create-notebook-input").value = "New notebook";
 if (typeof selectAllChecked === "boolean") {
   byId("select-all-sources").checked = selectAllChecked;
 }
+if (engineSelectValue !== undefined) {
+  byId("engine-select").value = engineSelectValue;
+}
 
 function collectCheckedSources(node, out = []) {
   if (!node || !Array.isArray(node.children)) return out;
@@ -142,6 +146,9 @@ start(attached).then(async () => {
       selectAllChecked: byId("select-all-sources").checked,
       selectAllIndeterminate: byId("select-all-sources").indeterminate,
       checkedSources: collectCheckedSources(byId("sources-list")),
+      engineSelectValue: byId("engine-select").value,
+      rpcBadge: byId("rpc-engine-badge").textContent,
+      rpcSub: byId("rpc-engine-sub").textContent,
     })
   );
 });

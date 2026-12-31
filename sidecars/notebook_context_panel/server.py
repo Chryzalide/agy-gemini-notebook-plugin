@@ -468,9 +468,19 @@ async def api_get_status(
     perm_audit = (
         check_storage_permissions(resolved_storage) if resolved_storage is not None else None
     )
+    session_info = bundle.rpc.inspect_session(
+        allow_keyring_read=(storage_backend == "keyring")
+    )
+    has_session = bool(
+        session_info["present"] and session_info["valid"] and not session_info["expired"]
+    )
     info["rpc_bridge"] = {
         "notebooklm_py_installed": bundle.rpc.is_available(),
-        "has_saved_session": bundle.rpc.has_saved_session(),
+        "has_saved_session": has_session,
+        "session_present": session_info["present"],
+        "session_expired": session_info["expired"],
+        "expired_cookies": session_info["expired_cookies"],
+        "session_expires_at": session_info["expires_at"],
         "profile": bundle.rpc.profile or "default",
         "storage_backend": storage_backend,
         "storage_permissions_ok": bool(perm_audit["ok"]) if perm_audit is not None else None,
@@ -670,7 +680,7 @@ async def api_attach_notebook(
     gcp_project_number = payload.get("gcp_project_number")
     strict_official_only = payload.get("strict_official_only")
 
-    return await notebook_attach(
+    res = await notebook_attach(
         notebook_id=notebook_id,
         title=title,
         active_source_ids=active_source_ids,
@@ -681,6 +691,17 @@ async def api_attach_notebook(
         strict_official_only=bool(strict_official_only) if strict_official_only is not None else None,
         workspace_dir=ws,
     )
+    if (
+        res.get("status") == "attached"
+        and payload.get("no_active_sources") is True
+        and not active_source_ids
+    ):
+        binding = load_workspace_binding(ws)
+        if binding is not None:
+            binding.no_active_sources = True
+            save_workspace_binding(binding, ws)
+            res["binding"] = binding.model_dump(exclude_none=True)
+    return res
 
 
 async def api_detach_notebook(
@@ -819,13 +840,16 @@ async def api_sync_workspace_docs(
         validated = validate_workspace_file_path(fpath, workspace_dir=root)
         resolved_paths.append(str(validated))
 
-    res = await notebook_sync_files(
-        file_paths=resolved_paths,
-        notebook_id=payload.get("notebook_id"),
-        wait=bool(payload.get("wait", False)),
-        engine=str(payload.get("engine") or "auto"),
-        workspace_dir=str(root),
-    )
+    sync_kwargs: dict[str, Any] = {
+        "file_paths": resolved_paths,
+        "notebook_id": payload.get("notebook_id"),
+        "wait": bool(payload.get("wait", False)),
+        "engine": str(payload.get("engine") or "auto"),
+        "workspace_dir": str(root),
+    }
+    if bool(payload.get("force", False)):
+        sync_kwargs["force"] = True
+    res = await notebook_sync_files(**sync_kwargs)
     if "uploaded" not in res:
         return _refusal(res)
     return {

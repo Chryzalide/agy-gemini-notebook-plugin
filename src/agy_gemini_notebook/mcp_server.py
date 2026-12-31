@@ -37,11 +37,17 @@ from agy_gemini_notebook.config import (
     NotebookNotFoundError,
     OutputFileExistsError,
     clear_workspace_binding,
+    compute_file_sha256,
     describe_environment,
     extract_and_validate_resource_id,
     get_binding_path,
+    load_sync_ledger,
     load_workspace_binding,
     load_workspace_binding_safe,
+    prune_sync_ledger_notebooks,
+    prune_sync_ledger_sources,
+    resolve_workspace_dir,
+    save_sync_ledger,
     save_workspace_binding,
     updated_binding,
     validate_gcp_project_id,
@@ -58,6 +64,7 @@ from agy_gemini_notebook.engines.router import (
     EngineBundle,
     OperationCapability,
     describe_routing_mode,
+    normalize_engine_preference,
     official_api_limitation_response,
     resolve_engine_for_capability,
 )
@@ -88,6 +95,49 @@ ENTERPRISE_ANSWER_WARNING = (
     "and do not cite the notebook as its source."
 )
 _EMAIL_RE = re.compile(r"[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+")
+_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+
+
+class _TargetResolutionRefusal(RuntimeError):
+    """Internal signal carrying a structured engine refusal from target resolution."""
+
+    def __init__(self, payload: dict[str, Any]) -> None:
+        super().__init__(str(payload.get("error") or payload.get("status") or "refused"))
+        self.payload = payload
+
+
+def _canonical_binding_engine(engine: str | None) -> str:
+    """Normalize an engine preference for persistence in `.agents/notebook.json`."""
+    norm = normalize_engine_preference(engine)
+    return "gcp_rest" if norm == "gcp_enterprise_rest" else norm
+
+
+def _is_valid_bare_id(value: str) -> bool:
+    """Return True if `value` is a syntactically valid bare resource ID (no path slash)."""
+    if "/" in value:
+        return False
+    try:
+        extract_and_validate_resource_id(value, "notebook_id")
+        return True
+    except ValueError:
+        return False
+
+
+def _extract_uploaded_source_id(res: dict[str, Any]) -> str | None:
+    """Extract a bare source ID from any engine's upload response payload."""
+    raw: Any = res.get("sourceId")
+    if raw is None and isinstance(res.get("source"), dict):
+        raw = res["source"].get("sourceId") or res["source"].get("id")
+    if isinstance(raw, dict):
+        raw = raw.get("id")
+    if raw is None and res.get("name"):
+        raw = str(res["name"]).rsplit("/", 1)[-1]
+    if raw is None:
+        return None
+    cleaned = str(raw).strip()
+    return cleaned or None
 
 
 def _auth_error_response(exc: Exception, engine: str = "rpc_bridge") -> dict[str, Any]:
@@ -277,41 +327,114 @@ def _select_engine(
     return selected, bundle.enterprise, bundle.rpc
 
 
+async def _fetch_notebooks_list(
+    page_size: int = 25,
+    query: str | None = None,
+    engine: str = "auto",
+    workspace_dir: str | None = None,
+    *,
+    max_results: int | None = None,
+) -> dict[str, Any]:
+    """Fetch notebooks across paginated engine endpoints, optionally filtering by `query`."""
+    selected_engine, bundle = resolve_engine_for_capability(
+        OperationCapability.LIST_NOTEBOOKS,
+        engine=engine,
+        workspace_dir=workspace_dir,
+    )
+    if blocked := _limitation_if_blocked(selected_engine, OperationCapability.LIST_NOTEBOOKS, bundle):
+        return blocked
+
+    effective_max = None if query else max_results
+    try:
+        if selected_engine == "gcp_enterprise_rest":
+            notebooks = await bundle.enterprise.list_recently_viewed(
+                page_size=page_size,
+                max_results=effective_max,
+            )
+        elif selected_engine == "google_notebook_v1":
+            notebooks = await bundle.consumer_v1.list_notebooks(
+                page_size=page_size,
+                max_results=effective_max,
+            )
+        else:
+            notebooks = await bundle.rpc.list_notebooks()
+    except GoogleNotebookV1Error as exc:
+        return _v1_error_response(exc)
+    except NotebookAuthRequiredError as exc:
+        return _auth_error_response(exc, selected_engine)
+
+    if query:
+        needle = query.lower().strip()
+        notebooks = [nb for nb in notebooks if needle in (nb.get("title") or "").lower()]
+
+    if max_results is not None:
+        notebooks = notebooks[:max_results]
+    return {
+        "engine": selected_engine,
+        "compliance_status": COMPLIANCE_BY_ENGINE.get(selected_engine, "unofficial_rpc_grey_area"),
+        "count": len(notebooks),
+        "notebooks": notebooks,
+    }
+
+
 async def _resolve_notebook_target_async(
     target: str | None = None,
     engine: str = "auto",
     workspace_dir: str | None = None,
 ) -> str:
-    """Resolve a notebook ID from an explicit ID, workspace alias, or fuzzy notebook title."""
+    """Resolve a notebook ID from an explicit ID, workspace alias, or single/multi-word title."""
     if not target:
         return _resolve_notebook_id(None, workspace_dir=workspace_dir)
 
     binding, _ = load_workspace_binding_safe(workspace_dir)
     cleaned = target.strip()
+    if binding and cleaned in binding.aliases:
+        return _extract_notebook_id(binding.aliases[cleaned])
+    if "/" in cleaned:
+        return _extract_notebook_id(cleaned)
     if binding:
-        if cleaned in binding.aliases:
-            return _extract_notebook_id(binding.aliases[cleaned])
-        if binding.title and binding.title.lower() == cleaned.lower():
-            return _extract_notebook_id(binding.notebook_id)
+        bound_id = _extract_notebook_id(binding.notebook_id)
+        if bound_id == cleaned:
+            return bound_id
+        if binding.title and binding.title.strip().lower() == cleaned.lower():
+            return bound_id
+    if _UUID_RE.fullmatch(cleaned):
+        return cleaned
 
-    # Check if `cleaned` matches a notebook title in `notebook_list` when it contains spaces
-    # or does not look like a raw UUID/ID
-    if " " in cleaned:
-        listing = await notebook_list(page_size=50, engine=engine, workspace_dir=workspace_dir)
-        notebooks = listing.get("notebooks", [])
+    listing = await _fetch_notebooks_list(
+        page_size=100,
+        query=None,
+        engine=engine,
+        workspace_dir=workspace_dir,
+        max_results=None,
+    )
+    if "notebooks" in listing:
+        notebooks = listing["notebooks"]
         needle = cleaned.lower()
+        entries: list[tuple[str, str]] = []
         for nb in notebooks:
-            title = (nb.get("title") or "").lower()
-            if title == needle:
-                nid = nb.get("notebookId") or nb.get("name", "").split("/")[-1]
-                if nid:
-                    return str(nid)
-        for nb in notebooks:
-            title = (nb.get("title") or "").lower()
-            if needle in title:
-                nid = nb.get("notebookId") or nb.get("name", "").split("/")[-1]
-                if nid:
-                    return str(nid)
+            raw_nid = nb.get("notebookId") or str(nb.get("name") or "").rsplit("/", 1)[-1]
+            nid = str(raw_nid).strip()
+            if not nid:
+                continue
+            entries.append((nid, str(nb.get("title") or "").strip().lower()))
+
+        # Priority: exact ID -> exact title (case-insensitive) -> substring title
+        for nid, _title_lower in entries:
+            if nid == cleaned:
+                return nid
+        for nid, title_lower in entries:
+            if title_lower == needle:
+                return nid
+        for nid, title_lower in entries:
+            if needle in title_lower:
+                return nid
+    elif not _is_valid_bare_id(cleaned) and listing.get("status") in (
+        "auth_required",
+        "official_api_error",
+        "official_api_limitation",
+    ):
+        raise _TargetResolutionRefusal(listing)
 
     return _extract_notebook_id(cleaned)
 
@@ -331,7 +454,10 @@ async def notebook_status(workspace_dir: str | None = None) -> dict[str, Any]:
         workspace_dir=workspace_dir,
     )
     resolved_storage = bundle.rpc.resolve_storage_path()
-    has_session = bundle.rpc.has_saved_session()
+    session_info = bundle.rpc.inspect_session()
+    has_session = bool(
+        session_info["present"] and session_info["valid"] and not session_info["expired"]
+    )
     try:
         storage_backend = bundle.rpc.effective_storage_backend
     except ValueError:
@@ -339,6 +465,10 @@ async def notebook_status(workspace_dir: str | None = None) -> dict[str, Any]:
     info["rpc_bridge"] = {
         "notebooklm_py_installed": bundle.rpc.is_available(),
         "has_saved_session": has_session,
+        "session_present": session_info["present"],
+        "session_expired": session_info["expired"],
+        "expired_cookies": session_info["expired_cookies"],
+        "session_expires_at": session_info["expires_at"],
         "profile": bundle.rpc.profile or "default",
         "storage_backend": storage_backend,
         "storage_path": str(resolved_storage) if resolved_storage else None,
@@ -445,7 +575,7 @@ async def notebook_attach(
         existing,
         notebook_id=clean_id,
         title=title or (existing.title if existing and existing.notebook_id == clean_id else None),
-        engine=engine if engine != "auto" else (existing.engine if existing else "auto"),
+        engine=_canonical_binding_engine(engine),
         active_source_ids=active_source_ids if active_source_ids is not None else [],
         no_active_sources=None,
         aliases=aliases,
@@ -487,6 +617,8 @@ async def notebook_invoke(
             engine=engine,
             workspace_dir=workspace_dir,
         )
+    except _TargetResolutionRefusal as refusal:
+        return refusal.payload
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, engine)
 
@@ -541,38 +673,13 @@ async def notebook_list(
     workspace_dir: str | None = None,
 ) -> dict[str, Any]:
     """List Gemini Notebooks via Official API v1, GCP Enterprise v1alpha, or RPC bridge."""
-    selected_engine, bundle = resolve_engine_for_capability(
-        OperationCapability.LIST_NOTEBOOKS,
+    return await _fetch_notebooks_list(
+        page_size=page_size,
+        query=query,
         engine=engine,
         workspace_dir=workspace_dir,
+        max_results=page_size,
     )
-    if blocked := _limitation_if_blocked(selected_engine, OperationCapability.LIST_NOTEBOOKS, bundle):
-        return blocked
-
-    try:
-        if selected_engine == "gcp_enterprise_rest":
-            notebooks = await bundle.enterprise.list_recently_viewed(page_size=page_size)
-        elif selected_engine == "google_notebook_v1":
-            notebooks = await bundle.consumer_v1.list_notebooks(page_size=page_size)
-        else:
-            notebooks = await bundle.rpc.list_notebooks()
-    except GoogleNotebookV1Error as exc:
-        return _v1_error_response(exc)
-    except NotebookAuthRequiredError as exc:
-        return _auth_error_response(exc, selected_engine)
-
-    if query:
-        needle = query.lower().strip()
-        notebooks = [
-            nb for nb in notebooks if needle in (nb.get("title") or "").lower()
-        ]
-
-    return {
-        "engine": selected_engine,
-        "compliance_status": COMPLIANCE_BY_ENGINE.get(selected_engine, "unofficial_rpc_grey_area"),
-        "count": len(notebooks[:page_size]),
-        "notebooks": notebooks[:page_size],
-    }
 
 
 @mcp.tool()
@@ -649,12 +756,15 @@ async def notebook_create(
         aliases = dict(existing.aliases) if existing and existing.aliases else {}
         if alias:
             aliases[alias.strip()] = notebook_id
+        requested_engine = _canonical_binding_engine(engine)
         save_workspace_binding(
             updated_binding(
                 existing,
                 notebook_id=notebook_id,
                 title=title,
-                engine=selected_engine if engine != "auto" else (existing.engine if existing else "auto"),
+                engine=_canonical_binding_engine(selected_engine)
+                if requested_engine != "auto"
+                else "auto",
                 active_source_ids=[],
                 no_active_sources=None,
                 aliases=aliases,
@@ -723,6 +833,7 @@ async def notebook_delete(
     except NotebookAuthRequiredError as exc:
         return _auth_error_response(exc, selected_engine)
 
+    prune_sync_ledger_notebooks(clean_ids, workspace_dir=workspace_dir)
     deleted_set = set(clean_ids)
     binding, _ = load_workspace_binding_safe(workspace_dir)
     if binding:
@@ -875,11 +986,14 @@ async def notebook_sync_files(
     wait: bool = False,
     engine: str = "auto",
     workspace_dir: str | None = None,
+    force: bool = False,
 ) -> dict[str, Any]:
     """Upload project files (.md, .pdf, .txt, .docx, .pptx, .xlsx, audio, images) to a Gemini Notebook.
 
     Files outside the project and known credential files are refused, and then nothing is
-    uploaded. Pass the project's absolute path as `workspace_dir` if this server runs elsewhere.
+    uploaded. Unchanged files matching the local SHA-256 fingerprint ledger
+    (`.agents/notebook_sync.json`) are skipped unless `force=True`. Pass the project's
+    absolute path as `workspace_dir` if this server runs elsewhere.
     """
     target_id = _resolve_notebook_id(notebook_id, workspace_dir=workspace_dir)
     selected_engine, bundle = resolve_engine_for_capability(
@@ -894,9 +1008,27 @@ async def notebook_sync_files(
     validated_paths = [
         validate_workspace_file_path(fpath, workspace_dir=workspace_dir) for fpath in file_paths
     ]
+    ws_root = resolve_workspace_dir(workspace_dir)
+    ledger = load_sync_ledger(ws_root)
+    nb_entries = dict(ledger.get(target_id, {}))
     results: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
     try:
         for fpath, validated_path in zip(file_paths, validated_paths, strict=True):
+            rel_key = validated_path.relative_to(ws_root).as_posix()
+            digest = compute_file_sha256(validated_path)
+            prev = nb_entries.get(rel_key)
+            if not force and isinstance(prev, dict) and prev.get("sha256") == digest:
+                skipped.append(
+                    {
+                        "file": fpath,
+                        "sha256": digest,
+                        "reason": "unchanged_fingerprint",
+                        "source_id": prev.get("source_id"),
+                    }
+                )
+                continue
+
             if selected_engine == "gcp_enterprise_rest":
                 res = await bundle.enterprise.upload_file_source(
                     notebook_id=target_id,
@@ -917,7 +1049,17 @@ async def notebook_sync_files(
                     wait=wait,
                     workspace_dir=workspace_dir,
                 )
-            results.append({"file": fpath, "result": res})
+
+            source_id = _extract_uploaded_source_id(res) if isinstance(res, dict) else None
+            nb_entries[rel_key] = {
+                "sha256": digest,
+                "source_id": source_id,
+                "title": validated_path.name,
+                "size": validated_path.stat().st_size,
+            }
+            ledger[target_id] = nb_entries
+            save_sync_ledger(ledger, ws_root)
+            results.append({"file": fpath, "sha256": digest, "result": res})
     except GoogleNotebookV1Error as exc:
         return _v1_error_response(exc, notebook_id=target_id, workspace_dir=workspace_dir)
     except NotebookNotFoundError as exc:
@@ -930,6 +1072,9 @@ async def notebook_sync_files(
         "compliance_status": COMPLIANCE_BY_ENGINE.get(selected_engine, "unofficial_rpc_grey_area"),
         "notebook_id": target_id,
         "uploaded": results,
+        "skipped": skipped,
+        "uploaded_count": len(results),
+        "skipped_count": len(skipped),
     }
 
 
@@ -1077,6 +1222,7 @@ async def notebook_delete_sources(
                 notebook_id=target_id,
                 source_ids=clean_source_ids,
             )
+            prune_sync_ledger_sources(target_id, clean_source_ids, workspace_dir=workspace_dir)
             return {
                 "engine": "gcp_enterprise_rest",
                 "compliance_status": "official_google_cloud_api",
@@ -1085,6 +1231,7 @@ async def notebook_delete_sources(
                 "result": res,
             }
         res = await bundle.rpc.delete_sources(notebook_id=target_id, source_ids=clean_source_ids)
+        prune_sync_ledger_sources(target_id, clean_source_ids, workspace_dir=workspace_dir)
         res.setdefault("compliance_status", "unofficial_rpc_grey_area")
         return res
     except NotebookNotFoundError as exc:

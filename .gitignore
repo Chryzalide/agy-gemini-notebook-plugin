@@ -16,6 +16,7 @@ build/
 storage_state.json
 .notebooklm-auth/
 .agents/notebook.json
+.agents/notebook_sync.json
 
 # OS / IDE
 .DS_Store

@@ -431,7 +431,15 @@ def _check_engine_2(
         backend=storage_backend,
         fallback_dir=fallback_dir,
     )
-    has_session = storage_info["effective_source"] != "none"
+    session_present = storage_info["effective_source"] != "none"
+    session_expired = bool(storage_info.get("session_expired"))
+    expiry_info = storage_info.get("session_expiry")
+    session_valid = bool(
+        storage_info.get("session_valid")
+        if "session_valid" in storage_info
+        else session_present
+    )
+    expired_cookies = list((expiry_info or {}).get("expired_cookies") or [])
     kr_info = storage_info["keyring"]
     file_info = storage_info["file"]
 
@@ -440,7 +448,11 @@ def _check_engine_2(
         "notebooklm_py_installed": bridge.is_available(),
         "storage_backend": storage_backend,
         "effective_source": storage_info["effective_source"],
-        "has_saved_session": has_session,
+        "has_saved_session": session_valid,
+        "session_present": session_present,
+        "session_expired": session_expired,
+        "expired_cookies": expired_cookies,
+        "session_expires_at": (expiry_info or {}).get("expires_at"),
         "profile": storage_info["profile"],
         "keyring": kr_info,
         "primary_storage_path": file_info["primary_path"],
@@ -470,7 +482,36 @@ def _check_engine_2(
                 ),
             )
         )
-    elif has_session:
+    elif session_present and session_expired:
+        expired_note = ", ".join(expired_cookies) if expired_cookies else "cookies expired"
+        checks.append(
+            _make_check(
+                "engine_2.session",
+                "engine_2",
+                "warn",
+                (
+                    f"Engine 2 session in `{storage_info['effective_source']}` "
+                    f"(profile `{storage_info['profile']}`) has expired ({expired_note})."
+                ),
+                details=session_details,
+                remediation="Refresh your Engine 2 session with `agy-gemini-notebook login --browser-cookies auto`.",
+            )
+        )
+    elif session_present and not session_valid:
+        checks.append(
+            _make_check(
+                "engine_2.session",
+                "engine_2",
+                "warn",
+                (
+                    f"Engine 2 session in `{storage_info['effective_source']}` "
+                    f"(profile `{storage_info['profile']}`) is unreadable or invalid JSON."
+                ),
+                details=session_details,
+                remediation="Re-import your Engine 2 session with `agy-gemini-notebook login --browser-cookies auto`.",
+            )
+        )
+    elif session_valid:
         checks.append(
             _make_check(
                 "engine_2.session",
@@ -564,7 +605,7 @@ def _check_engine_2(
             )
         )
 
-    return checks, bool(has_session and not strict_official_only)
+    return checks, bool(session_valid and not strict_official_only)
 
 
 def _check_workspace_binding(

@@ -13,13 +13,16 @@ from __future__ import annotations
 
 import importlib
 import json
+import math
 import os
 import shutil
 import stat
 import sys
 import tempfile
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +66,25 @@ KEYRING_SERVICE_NAME = "agy-gemini-notebook"
 STORAGE_BACKEND_ENV_VAR = "NOTEBOOKLM_STORAGE_BACKEND"
 DEFAULT_STORAGE_BACKEND = "file"
 ALLOWED_STORAGE_BACKENDS: frozenset[str] = frozenset({"file", "keyring"})
+_CRITICAL_AUTH_COOKIES: frozenset[str] = frozenset(
+    {
+        "SID",
+        "HSID",
+        "SSID",
+        "APISID",
+        "SAPISID",
+        "__Secure-1PSID",
+        "__Secure-3PSID",
+        "__Secure-1PSIDTS",
+        "__Secure-3PSIDTS",
+        "OSID",
+        "LSID",
+    }
+)
+# Rescale implausibly large epochs (e.g. Firefox 142+ ms or µs cookie stores) to seconds.
+_MAX_PLAUSIBLE_EXPIRY_SECONDS = 32_503_680_000  # 3000-01-01T00:00:00Z
+_MAX_PLAUSIBLE_EXPIRY_MILLISECONDS = 32_503_680_000_000
+_MAX_PLAUSIBLE_EXPIRY_MICROSECONDS = 32_503_680_000_000_000
 
 
 def normalize_profile_name(profile: str | None = None) -> str:
@@ -182,6 +204,151 @@ def validate_storage_state_json(raw_json: str) -> str:
     if not isinstance(parsed, dict):
         raise TypeError("Storage state payload must be a JSON object.")
     return text
+
+
+def _normalize_cookie_expiry_seconds(raw_expiry: Any) -> float | None:
+    """Return a positive epoch expiry in seconds, or None for session/missing/invalid values."""
+    if raw_expiry is None or isinstance(raw_expiry, bool):
+        return None
+    if isinstance(raw_expiry, str) and not raw_expiry.strip():
+        return None
+    if not isinstance(raw_expiry, (int, float, str)):
+        return None
+    try:
+        numeric = float(raw_expiry)
+    except ValueError:
+        return None
+    if not math.isfinite(numeric) or numeric <= 0:
+        return None
+    if _MAX_PLAUSIBLE_EXPIRY_MILLISECONDS < numeric <= _MAX_PLAUSIBLE_EXPIRY_MICROSECONDS:
+        numeric /= 1_000_000.0
+    elif _MAX_PLAUSIBLE_EXPIRY_SECONDS < numeric <= _MAX_PLAUSIBLE_EXPIRY_MILLISECONDS:
+        numeric /= 1_000.0
+    return numeric
+
+
+def inspect_session_expiry(
+    raw_payload: str | dict[str, Any],
+    *,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Inspect Engine 2 `storage_state.json` cookie expiration timestamps without exposing values."""
+    if isinstance(raw_payload, str):
+        try:
+            parsed = json.loads(raw_payload)
+        except json.JSONDecodeError:
+            return {
+                "valid_json": False,
+                "expired": False,
+                "cookie_count": 0,
+                "dated_cookie_count": 0,
+                "expired_cookies": [],
+                "expires_at": None,
+                "error": "Invalid storage_state JSON payload.",
+            }
+    elif isinstance(raw_payload, dict):
+        parsed = raw_payload
+    else:
+        return {
+            "valid_json": False,
+            "expired": False,
+            "cookie_count": 0,
+            "dated_cookie_count": 0,
+            "expired_cookies": [],
+            "expires_at": None,
+            "error": "Invalid storage_state JSON payload.",
+        }
+
+    if not isinstance(parsed, dict):
+        return {
+            "valid_json": False,
+            "expired": False,
+            "cookie_count": 0,
+            "dated_cookie_count": 0,
+            "expired_cookies": [],
+            "expires_at": None,
+            "error": "Invalid storage_state JSON payload.",
+        }
+
+    cookies = parsed.get("cookies", [])
+    if not isinstance(cookies, list):
+        return {
+            "valid_json": False,
+            "expired": False,
+            "cookie_count": 0,
+            "dated_cookie_count": 0,
+            "expired_cookies": [],
+            "expires_at": None,
+            "error": "Invalid storage_state JSON payload.",
+        }
+
+    now_ts = time.time() if now is None else now
+    valid_rows = 0
+    dated_cookie_count = 0
+    session_cookie_count = 0
+    dated_by_name: dict[str, list[float]] = {}
+    session_names: set[str] = set()
+
+    for entry in cookies:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or "").strip()
+        if not name:
+            continue
+        valid_rows += 1
+        raw_exp = entry.get("expires", entry.get("expirationDate", entry.get("expiry")))
+        exp_sec = _normalize_cookie_expiry_seconds(raw_exp)
+        if exp_sec is None:
+            session_cookie_count += 1
+            session_names.add(name)
+        else:
+            dated_cookie_count += 1
+            dated_by_name.setdefault(name, []).append(exp_sec)
+
+    expired_by_name: dict[str, float] = {}
+    future_by_name: dict[str, float] = {}
+    for name, timestamps in dated_by_name.items():
+        if name in session_names:
+            continue
+        max_ts = max(timestamps)
+        if max_ts <= now_ts:
+            expired_by_name[name] = max_ts
+        else:
+            future_by_name[name] = max_ts
+
+    expired_critical = sorted(name for name in expired_by_name if name in _CRITICAL_AUTH_COOKIES)
+    all_dated_expired = bool(
+        dated_cookie_count > 0
+        and session_cookie_count == 0
+        and len(expired_by_name) == len(dated_by_name)
+    )
+    expired = bool(expired_critical or all_dated_expired)
+    expired_cookies = (
+        expired_critical
+        if expired_critical
+        else (sorted(expired_by_name) if all_dated_expired else [])
+    )
+
+    expires_at: str | None = None
+    if expired and expired_cookies:
+        earliest_expired = min(expired_by_name[name] for name in expired_cookies)
+        expires_at = datetime.fromtimestamp(earliest_expired, tz=UTC).isoformat()
+    elif future_by_name:
+        future_critical = [
+            ts for name, ts in future_by_name.items() if name in _CRITICAL_AUTH_COOKIES
+        ]
+        target_ts = min(future_critical) if future_critical else min(future_by_name.values())
+        expires_at = datetime.fromtimestamp(target_ts, tz=UTC).isoformat()
+
+    return {
+        "valid_json": True,
+        "expired": expired,
+        "cookie_count": valid_rows,
+        "dated_cookie_count": dated_cookie_count,
+        "expired_cookies": expired_cookies,
+        "expires_at": expires_at,
+        "error": None,
+    }
 
 
 def secure_storage_permissions(storage_file: Path, base_dir: Path | None = None) -> None:
@@ -471,7 +638,11 @@ def get_auth_storage_status(
     prof = normalize_profile_name(profile)
     active_backend = resolve_storage_backend(backend)
     kr_info = describe_keyring_backend()
-    kr_has_secret = has_keyring_secret(prof) if kr_info.get("available") else False
+    kr_secret: str | None = None
+    if kr_info.get("available"):
+        with suppress(Exception):
+            kr_secret = read_keyring_secret(prof)
+    kr_has_secret = bool(kr_secret)
 
     existing_files = discover_storage_files(
         profile=prof,
@@ -480,7 +651,8 @@ def get_auth_storage_status(
     )
     primary_file = existing_files[0] if existing_files else None
     file_audits = [check_storage_permissions(p) for p in existing_files]
-    env_auth_set = bool(os.environ.get("NOTEBOOKLM_AUTH_JSON"))
+    env_auth_raw = os.environ.get("NOTEBOOKLM_AUTH_JSON")
+    env_auth_set = bool(env_auth_raw)
 
     if env_auth_set:
         effective_source = "env:NOTEBOOKLM_AUTH_JSON"
@@ -488,6 +660,33 @@ def get_auth_storage_status(
         effective_source = "keyring" if kr_has_secret else "none"
     else:
         effective_source = "file" if primary_file is not None else "none"
+
+    expiry_info: dict[str, Any] | None = None
+    if effective_source == "env:NOTEBOOKLM_AUTH_JSON" and env_auth_raw is not None:
+        expiry_info = inspect_session_expiry(env_auth_raw)
+    elif effective_source == "keyring" and kr_secret is not None:
+        expiry_info = inspect_session_expiry(kr_secret)
+    elif effective_source == "file" and primary_file is not None:
+        try:
+            expiry_info = inspect_session_expiry(primary_file.read_text(encoding="utf-8"))
+        except OSError as exc:
+            expiry_info = {
+                "valid_json": False,
+                "expired": False,
+                "cookie_count": 0,
+                "dated_cookie_count": 0,
+                "expired_cookies": [],
+                "expires_at": None,
+                "error": f"Failed to read session storage file: {exc}",
+            }
+
+    session_expired = bool(expiry_info and expiry_info["expired"])
+    session_valid = bool(
+        effective_source != "none"
+        and expiry_info is not None
+        and expiry_info["valid_json"]
+        and not expiry_info["expired"]
+    )
 
     warnings: list[str] = []
     if active_backend == "keyring":
@@ -502,6 +701,18 @@ def get_auth_storage_status(
                 "keyring mode is active; run `agy-gemini-notebook auth-storage migrate-to-keyring` "
                 "or remove old files once verified."
             )
+    if expiry_info is not None:
+        if expiry_info["expired"]:
+            expired_list = ", ".join(expiry_info["expired_cookies"])
+            warnings.append(
+                f"Engine 2 session cookies appear expired ({expired_list}); "
+                "refresh with `agy-gemini-notebook login --browser-cookies auto`."
+            )
+        elif not expiry_info["valid_json"]:
+            warnings.append(
+                expiry_info.get("error")
+                or "Engine 2 session payload is not valid JSON; re-run `agy-gemini-notebook login`."
+            )
     for audit in file_audits:
         if not audit.get("ok"):
             warnings.extend(audit.get("issues") or [])
@@ -513,6 +724,9 @@ def get_auth_storage_status(
         "profile": prof,
         "effective_source": effective_source,
         "env_auth_json_set": env_auth_set,
+        "session_expiry": expiry_info,
+        "session_expired": session_expired,
+        "session_valid": session_valid,
         "keyring": {
             **kr_info,
             "service": KEYRING_SERVICE_NAME,

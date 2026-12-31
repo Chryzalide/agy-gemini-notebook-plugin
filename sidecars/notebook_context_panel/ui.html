@@ -618,7 +618,7 @@
   <header class="header">
     <div class="header-title">
       <h1>📓 Gemini Notebook by Chryzalide</h1>
-      <span id="active-engine-badge" class="badge">Tri-Engine v1.7.0</span>
+      <span id="active-engine-badge" class="badge">Tri-Engine v1.8.0</span>
     </div>
     <div class="header-actions">
       <button id="refresh-btn" class="icon-btn" type="button" title="Refresh status and notebooks">
@@ -1149,7 +1149,12 @@
         }
       }
 
-      if (rpc.notebooklm_py_installed && rpc.has_saved_session) {
+      if (rpc.notebooklm_py_installed && rpc.session_expired) {
+        els.rpcBadge.textContent = "Session Expired";
+        els.rpcBadge.className = "badge warn";
+        els.rpcSub.textContent = `Profile: ${rpc.profile || "default"} • Session cookies expired — refresh below`;
+        els.loginRpcBtn.textContent = "↻ Refresh Expired Session";
+      } else if (rpc.notebooklm_py_installed && rpc.has_saved_session) {
         els.rpcBadge.textContent = "Authenticated";
         els.rpcBadge.className = "badge ok";
         els.rpcSub.textContent = `Profile: ${rpc.profile || "default"} • Q&A & Deep Research ready`;
@@ -1212,12 +1217,13 @@
       if (els.detachBtn) els.detachBtn.style.display = "inline-flex";
       els.syncDocsBtn.disabled = false;
 
-      if (
-        binding.engine &&
-        ["auto", "google_notebook_v1", "gcp_rest", "rpc_bridge"].includes(binding.engine)
-      ) {
-        state.engine = binding.engine;
-        els.engineSelect.value = binding.engine;
+      if (binding.engine) {
+        const normalizedEngine =
+          binding.engine === "gcp_enterprise_rest" ? "gcp_rest" : binding.engine;
+        if (["auto", "google_notebook_v1", "gcp_rest", "rpc_bridge"].includes(normalizedEngine)) {
+          state.engine = normalizedEngine;
+          els.engineSelect.value = normalizedEngine;
+        }
       }
     }
 
@@ -1901,7 +1907,20 @@
           }),
         }, "synced");
         const count = Array.isArray(res.uploaded) ? res.uploaded.length : 0;
-        showToast(`Synced ${count} workspace file(s) to notebook`, "ok");
+        const skippedCount = Array.isArray(res.skipped) ? res.skipped.length : 0;
+        if (skippedCount > 0 && count === 0) {
+          showToast(
+            `All ${skippedCount} workspace file(s) already up to date (0 re-uploaded)`,
+            "ok"
+          );
+        } else if (skippedCount > 0) {
+          showToast(
+            `Synced ${count} workspace file(s) to notebook (${skippedCount} unchanged skipped)`,
+            "ok"
+          );
+        } else {
+          showToast(`Synced ${count} workspace file(s) to notebook`, "ok");
+        }
         await loadActiveNotebookSources(state.attachedNotebook.notebook_id);
       } catch (err) {
         showToast(`Sync failed: ${err.message}`, "err");
@@ -1916,10 +1935,34 @@
     els.loginRpcBtn.addEventListener("click", handleRpcLogin);
     els.openBrowserBtn.addEventListener("click", handleOpenSystemBrowser);
     els.loginGcloudBtn.addEventListener("click", handleGcloudLogin);
-    els.engineSelect.addEventListener("change", () => {
-      state.engine = els.engineSelect.value;
-      refreshAll();
-    });
+    async function handleEngineChange() {
+      const nextEngine = els.engineSelect.value || "auto";
+      state.engine = nextEngine;
+      if (state.attachedNotebook && state.attachedNotebook.notebook_id && !state.bindingError) {
+        try {
+          const res = await fetchJson(
+            "/api/attach",
+            {
+              method: "POST",
+              body: JSON.stringify({
+                notebook_id: state.attachedNotebook.notebook_id,
+                title: state.attachedNotebook.title || state.attachedNotebook.notebook_id,
+                active_source_ids: state.activeSourceIds,
+                no_active_sources: state.noActiveSources,
+                engine: nextEngine,
+              }),
+            },
+            "attached"
+          );
+          renderWorkspaceBinding(res.binding);
+        } catch (err) {
+          showToast(`Failed to update engine preference: ${err.message}`, "err");
+        }
+      }
+      await refreshAll();
+    }
+
+    els.engineSelect.addEventListener("change", handleEngineChange);
     els.notebookSelect.addEventListener("change", () => {
       const selectedOpt = els.notebookSelect.options[els.notebookSelect.selectedIndex];
       const notebookId = els.notebookSelect.value;
