@@ -110,11 +110,10 @@ agy-gemini-notebook-plugin/
 
 ## 4. Next Development Steps (Roadmap)
 
-See **`next-steps.md`** at the repository root for the detailed task-by-task implementation and testing checklist:
-1. **Complete Dual-Engine Fallback (`rpc_bridge.py` & `mcp_server.py`)**
-2. **Make the Sidecar UI Panel Interactive (`sidecars/notebook_context_panel/`)**
-3. **Dependency Setup, Linting & Unit Test Suite (`tests/`)**
-4. **Real-World Integration & Staging Validation (`staging` $\rightarrow$ `main`)**
+`Lots 1–7` (`v1.2.0` – `v1.7.0`, 24 consolidated MCP tools, `223` regression tests) are completed and deployed on `main` and PyPI. See **`next-steps.md`** at the repository root for the detailed task-by-task implementation and testing checklists for the upcoming releases:
+1. **`Lot 8 (v1.8.0)` — Idempotent Fingerprint Sync, HTTP `429` Retry (`Retry-After`), Full Pagination & Single-Word Titles, Expired Session Detection, `engine="auto"` Sticky Reset & `gcloud` Token Cache**
+2. **`Lot 9 (v1.9.0)` — MCP Tool Annotations (`readOnlyHint`, `destructiveHint`, etc.), Progress & Output Size Limits, and Enterprise `interactSources` (`v1alpha`) Exploration**
+3. **`Lot 10 (v1.10.0)` — Reproducible `uv.lock` & Minimum Dependency Bounds, `mypy` + Coverage Gate + macOS/Windows CI Matrix, Single Version Source & GitHub Releases**
 
 
 ---
@@ -128,7 +127,7 @@ Author: **Souryan Augé** (`https://souryan-auge.fr/`)
 - **`staging`**: Pre-production branch dedicated to real-world integration and E2E testing (`origin/staging`).
 - **`main`**: Stable production branch (`origin/main`).
 - **Mandatory Versioning & Changelog in `README.md`**:
-  - Current release baseline: **`v1.7.0`** (`1.7.0` in `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`).
+  - Current release baseline: **`v1.7.0`** (`1.7.0` in `pyproject.toml`, `plugin.json`, and `src/agy_gemini_notebook/__init__.py`, deployed on `develop`, `staging`, `main`, and PyPI).
   - **Every change made to this repository MUST be versioned, documented, explained (why & how), and recorded in the `## 📦 Versioning & Changelog` section of `README.md`.**
 - **100% English Codebase & Docs**: Even when conversing with the user in French, all files in the repository (code, comments, docstrings, UI, `README.md`, `SKILL.md`, commit messages) MUST be written **100% in English**.
 - **Zero Local Path Leaks**: Never commit local machine filesystem paths, usernames, mount points, or private environment details to any tracked file in this public repository.

@@ -484,6 +484,9 @@ This project follows strict, transparent versioning. **Every version update and 
 - **Resilient Workspace State, Deleted Notebooks & Empty Source Filter (`src/agy_gemini_notebook/config.py`, `src/agy_gemini_notebook/engines/router.py`, `src/agy_gemini_notebook/mcp_server.py`, `src/agy_gemini_notebook/engines/gcp_enterprise_rest.py`, `src/agy_gemini_notebook/engines/rpc_bridge.py`, `sidecars/notebook_context_panel/`)**:
   - **Why**: A corrupt `.agents/notebook.json` blocked unrelated tools, deleting an attached notebook left a dangling binding, and unchecking the last active grounding source collapsed to `active_source_ids: []` (re-enabling all sources).
   - **How**: Added `CorruptWorkspaceBindingError`, `load_workspace_binding_safe()`, and `clear_workspace_binding()` so status/list/explicit-ID calls keep working and `notebook_attach` repairs corrupt bindings; added `NotebookNotFoundError` translation across Engine 1b and Engine 2, automatic detachment on `notebook_delete`, and visible `Missing / Deleted` UI state in the Sidecar; and added `no_active_sources: true` to distinguish "0 sources active" from "all sources active" across `.agents/notebook.json`, `mcp_server.py`, `server.py`, and `ui.html`.
+- **Roadmap & Handoff Tracking Sync (`AGENTS.md`, `next-steps.md`)**:
+  - **Why**: After promoting `v1.7.0` (`d16fcf8`) to `main` and publishing it on PyPI, `AGENTS.md` still listed the original `v0.1.0` roadmap and `next-steps.md` ended at `Lot 7`.
+  - **How**: Recorded the verified `v1.7.0` production release and added structured, actionable handoff checklists for `Lot 8 (v1.8.0)`, `Lot 9 (v1.9.0)`, and `Lot 10 (v1.10.0)`.
 
 ### `v1.6.1` (2026-12-28) — Safe Sharing, Project-Only Files & Visible Refusals
 

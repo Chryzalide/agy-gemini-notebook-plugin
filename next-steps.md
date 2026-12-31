@@ -1,6 +1,6 @@
 # Next Steps & Implementation Roadmap (`agy-gemini-notebook-plugin`)
 
-This document tracks the remaining engineering, testing, and integration tasks required to bring `agy-gemini-notebook-plugin` from its `v0.1.0-alpha` architectural foundation to a fully functional, production-ready Antigravity 2 plugin.
+This document tracks completed milestones and remaining engineering, testing, and release tasks for `agy-gemini-notebook-plugin`. The plugin is currently deployed in production at **`v1.7.0`** (`24` consolidated MCP tools, `223` passing tests, published on PyPI). See Section 5 for the upcoming **`v1.8.0` – `v1.10.0`** roadmap.
 
 ---
 
@@ -82,12 +82,12 @@ This document tracks the remaining engineering, testing, and integration tasks r
 
 ---
 
-## 5. Multi-Session Handoff & Incremental Roadmap (`v1.2.0` – `v1.7.0`)
+## 5. Multi-Session Handoff & Incremental Roadmap (`v1.2.0` – `v1.10.0`)
 
 This section serves as a **self-contained handoff specification** so a new Antigravity 2 session can implement each remaining lot directly without re-investigating prior architectural decisions.
 
 ### Maintainer-Approved Principles & Constraints
-- **Incremental Releases**: Ship **one distinct, versioned lot per release** (`v1.3.0`, `v1.4.0`, `v1.5.0`, `v1.6.0`) to maintain steady, transparent Git history (`develop` -> `staging` -> `main` + annotated tag).
+- **Incremental Releases**: Ship **one distinct, versioned lot per release** (`v1.2.0` – `v1.10.0`) to maintain steady, transparent Git history (`develop` -> `staging` -> `main` + annotated tag).
 - **Lightweight MCP Context Footprint**: Keep the MCP tool surface compact (**22 -> 24 tools total**) using consolidated action-based tools rather than 50+ single-purpose tools.
 - **Mandatory Destructive Guardrails (`confirm: bool = False`)**: Require explicit `confirm=True` on destructive operations (`notebook_delete`, `notebook_delete_sources`, `notebook_artifacts(action="delete")`, `notebook_chat(action="delete_conversation")`, `notebook_notes(action="delete")`), before opening a public link (`notebook_share(public=True)`), and before replacing an existing file; when `confirm=False`, return `{"status": "confirmation_required", ...}` without mutating remote state.
 - **Official-First & Workspace Containment**: Preserve `NOTEBOOK_STRICT_OFFICIAL_ONLY=1`, strict workspace containment (`validate_workspace_file_path` / `validate_workspace_output_path`), 100% English repository files, zero local filesystem path leaks, and synchronized version numbers across `pyproject.toml`, `plugin.json`, `src/agy_gemini_notebook/__init__.py`, `scripts/setup.sh`, `sidecars/notebook_context_panel/ui.html`, `AGENTS.md`, and `README.md`.
@@ -176,3 +176,30 @@ This section serves as a **self-contained handoff specification** so a new Antig
 - [x] PyPI wheel installs report `sidecar.status` and `antigravity.plugin_symlink` as `"info"` (and `environment.python_runtime` as `"pass"`) in `doctor`, and Engine 2 stores default sessions in a dedicated per-user config directory (`~/.config/agy-gemini-notebook/notebooklm-auth` / platform equivalent) instead of inside the package directory.
 - [x] Resilient workspace state: corrupt `.agents/notebook.json` raises `CorruptWorkspaceBindingError` with clear recovery steps while keeping `status`/`list`/explicit-ID tools usable and repairable via `attach`; deleted attached notebooks detach automatically on `notebook_delete` and return `notebook_not_found` (`stale_workspace_binding: true`) across engines; unchecking the last active source persists `no_active_sources: true` instead of re-enabling all sources.
 - [x] Added dedicated regression test suite in `tests/test_lot7_reliability.py` and verified wheel `doctor` status in `.github/workflows/release.yml`.
+- [x] Validated with `ruff check .` (clean), `pytest -v` (`223 passed`), and wheel smoke test; promoted `develop` -> `staging` -> `main` at commit `d16fcf8`, tagged `v1.7.0`, and published to PyPI via OIDC Trusted Publishing (`uv tool install --no-cache "agy-gemini-notebook-plugin[all]==1.7.0"` verified).
+
+---
+
+### Lot 8 (`v1.8.0`) — Idempotent Sync, HTTP `429` Retry, Full Pagination, Session Expiry & Routing Polish — ⏳ NEXT UP
+- [ ] **Idempotent workspace file sync by content fingerprint**: compute file content fingerprints before upload in `notebook_sync_files` and Sidecar sync to avoid uploading duplicate sources when unchanged files are re-synced.
+- [ ] **HTTP `429` rate-limit retry with `Retry-After`**: handle `HTTP 429` responses across `src/agy_gemini_notebook/engines/google_notebook_v1.py` and `src/agy_gemini_notebook/engines/gcp_enterprise_rest.py`, honoring `Retry-After` headers with bounded backoff and jitter (accounting for the ~20 req/min API quota).
+- [ ] **Complete `nextPageToken` pagination & single-word title matching**: follow `nextPageToken` across list endpoints (`notebooks.list`, `notebooks.sources.list`, `notebooks:listRecentlyViewed`) and ensure single-word notebook titles match reliably in `notebook_invoke`.
+- [ ] **Expired session detection**: inspect Engine 2 cookie expiry timestamps in `notebook_status`, `doctor`, and Sidecar `/api/status` instead of treating any existing session file or keyring entry as valid.
+- [ ] **Sticky `preferred_engine` reset on `engine="auto"`**: clear any stored `preferred_engine` in `.agents/notebook.json` when re-attaching with `engine="auto"` (MCP/CLI `notebook_attach` and Sidecar engine selector).
+- [ ] **In-memory `gcloud` token cache**: cache `gcloud auth print-access-token` in memory (~50 min TTL with single `HTTP 401` refresh-and-retry) in `src/agy_gemini_notebook/config.py` / `src/agy_gemini_notebook/engines/gcp_enterprise_rest.py`.
+- [ ] **Regression tests (`tests/test_lot8_sync_retry_pagination.py`)**: add at least one regression test per item above while keeping the MCP tool count at `24`.
+
+---
+
+### Lot 9 (`v1.9.0`) — MCP Tool Annotations, Progress & Output Size Limits, and Enterprise `interactSources` Exploration — 📋 PLANNED
+- [ ] Add MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) across all `24` MCP tools in `src/agy_gemini_notebook/mcp_server.py`.
+- [ ] Add MCP progress reporting on long-running operations (sync, Deep Research, artifact generation/download) and safe output size limits with explicit truncation metadata on large text/history responses.
+- [ ] Explore and optionally integrate `projects.locations.notebooks.interactSources` (`v1alpha`) if a Google Cloud Enterprise test project is available.
+- [ ] Add dedicated regression tests in `tests/test_lot9_annotations_and_limits.py`.
+
+---
+
+### Lot 10 (`v1.10.0`) — Reproducible Lockfile, Static Typing, Cross-OS CI, Single Version Source & GitHub Releases — 📋 PLANNED
+- [ ] Commit a reproducible `uv.lock` and define minimum dependency version bounds in `pyproject.toml`.
+- [ ] Add `mypy` static type checks, a `pytest` coverage gate, and a `macos-latest` / `windows-latest` CI matrix in `.github/workflows/ci.yml`.
+- [ ] Establish a single source of version truth across package metadata and automate GitHub Releases in `.github/workflows/release.yml`.
